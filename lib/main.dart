@@ -585,7 +585,7 @@ class _PortfolioReportPageState extends State<PortfolioReportPage> {
       ['Total utang', report['debts']],
       ['Kekayaan bersih', report['net_worth']],
       ['Laba/rugi terealisasi', report['realized']],
-      ['Nilai pasar portofolio investasi', report['portfolio_value']],
+      ['Estimasi nilai portofolio investasi', report['portfolio_value']],
       ['Modal tersisa portofolio investasi', report['portfolio_cost']],
       ['Laba/rugi belum terealisasi', report['unrealized']],
       ['Total laba/rugi investasi', report['total_pnl']],
@@ -691,7 +691,7 @@ class _PortfolioReportPageState extends State<PortfolioReportPage> {
         else
           ...assetRows.map((a) => Card(child: ListTile(
             title: Text(a['name'] as String, style: const TextStyle(fontWeight: FontWeight.w700)),
-            subtitle: Text('${a['category']} • ${(a['units'] as num).toStringAsFixed(6)} unit\\nTerealisasi: ${rupiah(a['realized'] as num)} • Belum terealisasi: ${rupiah(a['unrealized'] as num)}'),
+            subtitle: Text('${a['category']} • ${(a['units'] as num).toStringAsFixed(6)} unit\nTerealisasi: ${rupiah(a['realized'] as num)} • Belum terealisasi: ${rupiah(a['unrealized'] as num)}'),
             isThreeLine: true,
             trailing: Text(rupiah(a['total_pnl'] as num), style: TextStyle(fontWeight: FontWeight.w700, color: (a['total_pnl'] as num) >= 0 ? Colors.green : Colors.red)),
           ))),
