@@ -34,7 +34,7 @@ class LocalDb {
   Future<Database> get db async {
     if (_db != null) return _db!;
     final dir = await getDatabasesPath();
-    _db = await openDatabase(p.join(dir, 'asetku.db'), version: 5, onCreate: (db, version) async {
+    _db = await openDatabase(p.join(dir, 'asetku.db'), version: 6, onCreate: (db, version) async {
       await db.execute('CREATE TABLE assets (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, category TEXT NOT NULL, cost REAL NOT NULL, value REAL NOT NULL, created_at TEXT NOT NULL)');
       await db.execute('CREATE TABLE debts (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, amount REAL NOT NULL, created_at TEXT NOT NULL)');
       await db.execute('CREATE TABLE snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, assets REAL NOT NULL, debts REAL NOT NULL, net_worth REAL NOT NULL, recorded_at TEXT NOT NULL)');
@@ -42,10 +42,43 @@ class LocalDb {
       await db.execute('CREATE TABLE market_prices (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL UNIQUE, unit_price REAL NOT NULL, source TEXT NOT NULL, updated_at TEXT NOT NULL)');
       await db.execute('CREATE TABLE investment_income (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL, type TEXT NOT NULL, gross_amount REAL NOT NULL, tax REAL NOT NULL DEFAULT 0, received_date TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL)');
       await db.execute('CREATE TABLE investment_expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL, type TEXT NOT NULL, amount REAL NOT NULL, expense_date TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL)');
-    }, onUpgrade: (db, oldVersion, newVersion) async { if (oldVersion < 2) await db.execute('CREATE TABLE asset_transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL, type TEXT NOT NULL, units REAL NOT NULL, unit_price REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, transaction_date TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL)'); if (oldVersion < 3) await db.execute('CREATE TABLE market_prices (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL UNIQUE, unit_price REAL NOT NULL, source TEXT NOT NULL, updated_at TEXT NOT NULL)'); if (oldVersion < 4) await db.execute('CREATE TABLE investment_income (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL, type TEXT NOT NULL, gross_amount REAL NOT NULL, tax REAL NOT NULL DEFAULT 0, received_date TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL)'); if (oldVersion < 5) await db.execute('CREATE TABLE investment_expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL, type TEXT NOT NULL, amount REAL NOT NULL, expense_date TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL)'); });
+      await db.execute('CREATE TABLE cash_movements (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, amount REAL NOT NULL, movement_date TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL)');
+    }, onUpgrade: (db, oldVersion, newVersion) async { if (oldVersion < 2) await db.execute('CREATE TABLE asset_transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL, type TEXT NOT NULL, units REAL NOT NULL, unit_price REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, transaction_date TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL)'); if (oldVersion < 3) await db.execute('CREATE TABLE market_prices (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL UNIQUE, unit_price REAL NOT NULL, source TEXT NOT NULL, updated_at TEXT NOT NULL)'); if (oldVersion < 4) await db.execute('CREATE TABLE investment_income (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL, type TEXT NOT NULL, gross_amount REAL NOT NULL, tax REAL NOT NULL DEFAULT 0, received_date TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL)'); if (oldVersion < 5) await db.execute('CREATE TABLE investment_expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL, type TEXT NOT NULL, amount REAL NOT NULL, expense_date TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL)'); if (oldVersion < 6) await db.execute('CREATE TABLE cash_movements (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, amount REAL NOT NULL, movement_date TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL)'); });
     return _db!;
   }
   Future<List<Map<String, Object?>>> list(String table) async => (await db).query(table, orderBy: 'id DESC');
+  Future<List<Map<String, Object?>>> cashMovements() async => (await db).query('cash_movements', orderBy: 'movement_date DESC, id DESC');
+  Future<void> addCashMovement(String type, double amount, DateTime date, {String note = ''}) async {
+    if (!['opening', 'deposit', 'withdrawal'].contains(type) || !amount.isFinite || amount <= 0) throw ArgumentError('Jenis atau nominal arus kas tidak valid.');
+    await (await db).insert('cash_movements', {'type': type, 'amount': amount, 'movement_date': date.toIso8601String(), 'note': note, 'created_at': DateTime.now().toIso8601String()});
+  }
+  Future<void> updateCashMovement(int id, String type, double amount, DateTime date, {String note = ''}) async {
+    if (!['opening', 'deposit', 'withdrawal'].contains(type) || !amount.isFinite || amount <= 0) throw ArgumentError('Jenis atau nominal arus kas tidak valid.');
+    await (await db).update('cash_movements', {'type': type, 'amount': amount, 'movement_date': date.toIso8601String(), 'note': note}, where: 'id = ?', whereArgs: [id]);
+  }
+  Future<void> deleteCashMovement(int id) async => (await db).delete('cash_movements', where: 'id = ?', whereArgs: [id]);
+  Future<Map<String, Object?>> cashReconciliation() async {
+    final d = await db;
+    final movements = await d.query('cash_movements', orderBy: 'movement_date ASC, id ASC');
+    double externalIn = 0, withdrawals = 0, buyOut = 0, sellIn = 0, incomeIn = 0, expensesOut = 0;
+    for (final row in movements) {
+      final amount = (row['amount'] as num).toDouble();
+      if (row['type'] == 'opening' || row['type'] == 'deposit') externalIn += amount;
+      else withdrawals += amount;
+    }
+    final trades = await d.query('asset_transactions');
+    for (final row in trades) {
+      final gross = (row['units'] as num).toDouble() * (row['unit_price'] as num).toDouble();
+      final fee = (row['fee'] as num).toDouble();
+      if (row['type'] == 'buy') buyOut += gross + fee; else sellIn += gross - fee;
+    }
+    final income = await d.query('investment_income');
+    for (final row in income) incomeIn += (row['gross_amount'] as num).toDouble() - (row['tax'] as num).toDouble();
+    final expenses = await d.query('investment_expenses');
+    for (final row in expenses) expensesOut += (row['amount'] as num).toDouble();
+    final balance = externalIn - withdrawals - buyOut + sellIn + incomeIn - expensesOut;
+    return {'external_in': externalIn, 'withdrawals': withdrawals, 'buy_out': buyOut, 'sell_in': sellIn, 'income_in': incomeIn, 'expenses_out': expensesOut, 'balance': balance, 'movements': movements, 'trade_count': trades.length, 'income_count': income.length, 'expense_count': expenses.length};
+  }
   Future<void> addAsset(String name, String category, double cost, double value) async { await (await db).insert('assets', {'name': name, 'category': category, 'cost': cost, 'value': value, 'created_at': DateTime.now().toIso8601String()}); }
   Future<void> updateAsset(int id, String name, String category, double cost, double value) async {
     await (await db).update('assets', {'name': name, 'category': category, 'cost': cost, 'value': value}, where: 'id = ?', whereArgs: [id]);
@@ -165,9 +198,10 @@ class LocalDb {
     final marketPrices = await d.query('market_prices', orderBy: 'id ASC');
     final investmentIncome = await d.query('investment_income', orderBy: 'id ASC');
     final investmentExpenses = await d.query('investment_expenses', orderBy: 'id ASC');
+    final cashMovements = await d.query('cash_movements', orderBy: 'id ASC');
     return {
       'app': 'Asetku',
-      'schema_version': 5,
+      'schema_version': 6,
       'exported_at': DateTime.now().toIso8601String(),
       'assets': assets,
       'debts': debts,
@@ -176,13 +210,14 @@ class LocalDb {
       'market_prices': marketPrices,
       'investment_income': investmentIncome,
       'investment_expenses': investmentExpenses,
+      'cash_movements': cashMovements,
     };
   }
 
   Future<void> restoreBackup(Map<String, dynamic> backup) async {
     if (backup['app'] != 'Asetku' || backup['schema_version'] is! int ||
         (backup['schema_version'] as int) < 1 ||
-        (backup['schema_version'] as int) > 5) {
+        (backup['schema_version'] as int) > 6) {
       throw const FormatException('File bukan backup Asetku yang didukung.');
     }
     List<Map<String, Object?>> rows(String key) {
@@ -200,6 +235,7 @@ class LocalDb {
     final marketPrices = rows('market_prices');
     final investmentIncome = rows('investment_income');
     final investmentExpenses = rows('investment_expenses');
+    final cashMovements = rows('cash_movements');
     for (final row in snapshots) {
       if (row['id'] is! num || row['assets'] is! num || row['debts'] is! num || row['net_worth'] is! num || row['recorded_at'] is! String) {
         throw const FormatException('Isi riwayat kekayaan tidak valid.');
@@ -248,6 +284,15 @@ class LocalDb {
           row['expense_date'] is! String || row['note'] is! String ||
           row['created_at'] is! String) {
         throw const FormatException('Data biaya investasi tidak valid.');
+      }
+    }
+    for (final row in cashMovements) {
+      if (row['id'] is! num || row['type'] is! String ||
+          !['opening', 'deposit', 'withdrawal'].contains(row['type']) ||
+          row['amount'] is! num || (row['amount'] as num) <= 0 ||
+          row['movement_date'] is! String || row['note'] is! String ||
+          row['created_at'] is! String) {
+        throw const FormatException('Data arus kas tidak valid.');
       }
     }
     final assetIds = assets.map((row) => row['id']).toSet();
@@ -307,6 +352,7 @@ class LocalDb {
       await txn.delete('asset_transactions');
       await txn.delete('investment_income');
       await txn.delete('investment_expenses');
+      await txn.delete('cash_movements');
       await txn.delete('market_prices');
       await txn.delete('snapshots');
       await txn.delete('debts');
@@ -331,6 +377,9 @@ class LocalDb {
       }
       for (final row in investmentExpenses) {
         await txn.insert('investment_expenses', row, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      for (final row in cashMovements) {
+        await txn.insert('cash_movements', row, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     });
   }
