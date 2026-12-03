@@ -103,7 +103,6 @@ class LocalDb {
     await d.transaction((txn) async {
       final asset = await txn.query('assets', columns: ['id'], where: 'id = ?', whereArgs: [assetId], limit: 1);
       if (asset.isEmpty) throw ArgumentError('Aset tidak ditemukan.');
-      final rows = await txn.query('asset_transactions', where: 'asset_id = ?', whereArgs: [assetId], orderBy: 'transaction_date ASC, id ASC');
       // Validate against the full chronological ledger after insertion.
       // Checking only the current balance incorrectly rejects valid backdated
       // sales when later sales have already reduced today's position.
