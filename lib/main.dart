@@ -70,6 +70,37 @@ class LocalDb {
       await txn.update('assets', updates, where: 'id = ?', whereArgs: [assetId]);
     });
   }
+  Future<void> updateTransaction(int assetId, int transactionId, PortfolioTransaction tx, {String note = ''}) async {
+    final d = await db;
+    await d.transaction((txn) async {
+      final existing = await txn.query('asset_transactions', columns: ['id'], where: 'id = ? AND asset_id = ?', whereArgs: [transactionId, assetId], limit: 1);
+      if (existing.isEmpty) throw ArgumentError('Transaksi tidak ditemukan.');
+      await txn.update('asset_transactions', {
+        'type': tx.type, 'units': tx.units, 'unit_price': tx.unitPrice,
+        'fee': tx.fee, 'transaction_date': (tx.date ?? DateTime.now()).toIso8601String(), 'note': note,
+      }, where: 'id = ? AND asset_id = ?', whereArgs: [transactionId, assetId]);
+      final rows = await txn.query('asset_transactions', where: 'asset_id = ?', whereArgs: [assetId], orderBy: 'transaction_date ASC, id ASC');
+      final position = calculatePosition(rows.map((r) => PortfolioTransaction(type: r['type'] as String, units: (r['units'] as num).toDouble(), unitPrice: (r['unit_price'] as num).toDouble(), fee: (r['fee'] as num).toDouble(), date: DateTime.parse(r['transaction_date'] as String))));
+      final market = await txn.query('market_prices', where: 'asset_id = ?', whereArgs: [assetId], limit: 1);
+      final updates = <String, Object?>{'cost': position.costBasis};
+      if (market.isNotEmpty) updates['value'] = position.units > 0 ? position.units * (market.first['unit_price'] as num).toDouble() : 0;
+      await txn.update('assets', updates, where: 'id = ?', whereArgs: [assetId]);
+    });
+  }
+  Future<void> deleteTransaction(int assetId, int transactionId) async {
+    final d = await db;
+    await d.transaction((txn) async {
+      final existing = await txn.query('asset_transactions', columns: ['id'], where: 'id = ? AND asset_id = ?', whereArgs: [transactionId, assetId], limit: 1);
+      if (existing.isEmpty) throw ArgumentError('Transaksi tidak ditemukan.');
+      await txn.delete('asset_transactions', where: 'id = ? AND asset_id = ?', whereArgs: [transactionId, assetId]);
+      final rows = await txn.query('asset_transactions', where: 'asset_id = ?', whereArgs: [assetId], orderBy: 'transaction_date ASC, id ASC');
+      final position = calculatePosition(rows.map((r) => PortfolioTransaction(type: r['type'] as String, units: (r['units'] as num).toDouble(), unitPrice: (r['unit_price'] as num).toDouble(), fee: (r['fee'] as num).toDouble(), date: DateTime.parse(r['transaction_date'] as String))));
+      final market = await txn.query('market_prices', where: 'asset_id = ?', whereArgs: [assetId], limit: 1);
+      final updates = <String, Object?>{'cost': position.costBasis};
+      if (market.isNotEmpty) updates['value'] = position.units > 0 ? position.units * (market.first['unit_price'] as num).toDouble() : 0;
+      await txn.update('assets', updates, where: 'id = ?', whereArgs: [assetId]);
+    });
+  }
   Future<List<Map<String, Object?>>> transactionsForAsset(int assetId) async => (await db).query('asset_transactions', where: 'asset_id = ?', whereArgs: [assetId], orderBy: 'transaction_date DESC, id DESC');
   Future<Map<String, Object?>?> marketPriceForAsset(int assetId) async { final rows = await (await db).query('market_prices', where: 'asset_id = ?', whereArgs: [assetId], limit: 1); return rows.isEmpty ? null : rows.first; }
   Future<void> saveMarketPrice(int assetId, double price, {String source = 'manual'}) async {
@@ -761,7 +792,45 @@ class _AssetDetailPageState extends State<AssetDetailPage> {
           OutlinedButton.icon(onPressed: () async { await marketPriceDialog(context, id); if (mounted) setState(() => revision++); widget.changed(); }, icon: const Icon(Icons.price_change_outlined), label: const Text('Perbarui harga pasar manual')),
           const SizedBox(height: 12), const Text('Riwayat transaksi', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
           if (rows.isEmpty) const Text('Belum ada transaksi beli atau jual.'),
-          ...rows.map((r) { final buy = r['type'] == 'buy'; return Card(child: ListTile(leading: Icon(buy ? Icons.south_west : Icons.north_east, color: buy ? Colors.green : Colors.red), title: Text((buy ? 'Beli ' : 'Jual ') + r['units'].toString()), subtitle: Text(DateFormat('dd MMM yyyy').format(DateTime.parse(r['transaction_date'] as String)) + ' • ' + (r['note'] as String)), trailing: Text(rupiah((r['units'] as num) * (r['unit_price'] as num))))); }),
+          ...rows.map((r) { final buy = r['type'] == 'buy'; return Card(child: ListTile(
+            leading: Icon(buy ? Icons.south_west : Icons.north_east, color: buy ? Colors.green : Colors.red),
+            title: Text((buy ? 'Beli ' : 'Jual ') + r['units'].toString()),
+            subtitle: Text(DateFormat('dd MMM yyyy').format(DateTime.parse(r['transaction_date'] as String)) + ' • ' + (r['note'] as String)),
+            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+              Text(rupiah((r['units'] as num) * (r['unit_price'] as num))),
+              PopupMenuButton<String>(
+                onSelected: (v) async {
+                  final transactionId = r['id'] as int;
+                  if (v == 'edit') {
+                    await transactionDialog(context, id, existing: r);
+                  } else if (v == 'delete') {
+                    final confirm = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+                      title: const Text('Hapus transaksi?'),
+                      content: const Text('Transaksi ini akan dihapus. Riwayat setelahnya akan dihitung ulang.'),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')),
+                        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Hapus')),
+                      ],
+                    ));
+                    if (confirm == true) {
+                      try {
+                        await LocalDb.instance.deleteTransaction(id, transactionId);
+                        if (mounted) setState(() => revision++);
+                        widget.changed();
+                      } catch (e) {
+                        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('ArgumentError: ', ''))));
+                      }
+                    }
+                  }
+                  if (v == 'edit' && mounted) { setState(() => revision++); widget.changed(); }
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'edit', child: Text('Edit')),
+                  PopupMenuItem(value: 'delete', child: Text('Hapus')),
+                ],
+              ),
+            ]),
+          )); }),
           const SizedBox(height: 80),
         ]);
       }));
@@ -786,33 +855,25 @@ Future<void> marketPriceDialog(BuildContext context, int assetId) async {
   controller.dispose();
 }
 
-Future<void> transactionDialog(BuildContext context, int assetId) async {
-  final units = TextEditingController(), price = TextEditingController(), fee = TextEditingController(text: '0'), note = TextEditingController();
-  DateTime transactionDate = DateTime.now();
-  String type = 'buy'; final form = GlobalKey<FormState>();
+Future<void> transactionDialog(BuildContext context, int assetId, {Map<String, Object?>? existing}) async {
+  final editing = existing != null;
+  final units = TextEditingController(text: editing ? (existing['units'] as num).toString() : '');
+  final price = TextEditingController(text: editing ? NumberFormat.decimalPattern('id_ID').format((existing['unit_price'] as num).round()) : '');
+  final fee = TextEditingController(text: editing ? NumberFormat.decimalPattern('id_ID').format((existing['fee'] as num).round()) : '0');
+  final note = TextEditingController(text: editing ? existing['note'] as String : '');
+  DateTime transactionDate = editing ? DateTime.parse(existing['transaction_date'] as String) : DateTime.now();
+  String type = editing ? existing['type'] as String : 'buy';
+  final form = GlobalKey<FormState>();
   final ok = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) => AlertDialog(
-    title: const Text('Catat transaksi'),
+    title: Text(editing ? 'Edit transaksi' : 'Catat transaksi'),
     content: Form(key: form, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
       SegmentedButton<String>(segments: const [ButtonSegment(value: 'buy', label: Text('Beli')), ButtonSegment(value: 'sell', label: Text('Jual'))], selected: {type}, onSelectionChanged: (v) => setLocal(() => type = v.first)),
       OutlinedButton.icon(
         icon: const Icon(Icons.calendar_today_outlined),
         label: Text('Tanggal transaksi: ${DateFormat('dd MMM yyyy').format(transactionDate)}'),
         onPressed: () async {
-          final selected = await showDatePicker(
-            context: ctx,
-            initialDate: transactionDate,
-            firstDate: DateTime(1900),
-            lastDate: DateTime.now(),
-            helpText: 'Pilih tanggal transaksi',
-          );
-          if (selected != null) {
-            setLocal(() => transactionDate = DateTime(
-              selected.year, selected.month, selected.day,
-              transactionDate.hour, transactionDate.minute,
-              transactionDate.second, transactionDate.millisecond,
-              transactionDate.microsecond,
-            ));
-          }
+          final selected = await showDatePicker(context: ctx, initialDate: transactionDate.isAfter(DateTime.now()) ? DateTime.now() : transactionDate, firstDate: DateTime(1900), lastDate: DateTime.now(), helpText: 'Pilih tanggal transaksi');
+          if (selected != null) setLocal(() => transactionDate = DateTime(selected.year, selected.month, selected.day, transactionDate.hour, transactionDate.minute, transactionDate.second, transactionDate.millisecond, transactionDate.microsecond));
         },
       ),
       TextFormField(controller: units, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Jumlah unit'), validator: (v) => (double.tryParse((v ?? '').replaceAll(',', '.')) ?? 0) <= 0 ? 'Jumlah unit tidak valid' : null),
@@ -825,9 +886,14 @@ Future<void> transactionDialog(BuildContext context, int assetId) async {
   if (ok == true) {
     final tx = PortfolioTransaction(type: type, units: double.parse(units.text.replaceAll(',', '.')), unitPrice: parseNominal(price.text).toDouble(), fee: parseNominal(fee.text).toDouble(), date: transactionDate);
     try {
-      if (type == 'sell') { final current = await LocalDb.instance.positionForAsset(assetId); if (tx.units > current.units + 1e-9) throw ArgumentError('Jumlah jual melebihi unit tersedia: ' + current.units.toString()); }
-      await LocalDb.instance.addTransaction(assetId, tx, note: note.text.trim());
-    } catch (e) { if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('ArgumentError: ', '')))); }
+      if (editing) {
+        await LocalDb.instance.updateTransaction(assetId, existing['id'] as int, tx, note: note.text.trim());
+      } else {
+        await LocalDb.instance.addTransaction(assetId, tx, note: note.text.trim());
+      }
+    } catch (e) {
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('ArgumentError: ', ''))));
+    }
   }
   units.dispose(); price.dispose(); fee.dispose(); note.dispose();
 }
