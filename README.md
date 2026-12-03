@@ -35,6 +35,10 @@ Emas, saham, reksadana, obligasi & SBN, crypto, kas & simpanan, properti, kendar
 - [x] Laporan portofolio sepanjang waktu untuk kekayaan, biaya, dan kinerja investasi.
 - [x] Filter riwayat transaksi: semua, 30 hari, 90 hari, dan tahun berjalan.
 - [x] Ekspor laporan CSV UTF-8 dengan BOM dan pemisah titik koma agar mudah dibuka di Excel/Google Sheets.
+- [x] Catatan saldo awal, setoran, dan penarikan kas investasi.
+- [x] Rekonsiliasi saldo kas dari pembelian, penjualan, dividen/kupon bersih, dan biaya investasi.
+- [x] Ekspor ringkasan serta riwayat arus kas ke CSV; backup/restore menyimpan catatan kas.
+- [x] Migrasi database versi 6 untuk buku kas investasi tanpa menghapus data lama.
 - [ ] Integrasi otomatis harga pasar dan kurs dengan cache serta fallback manual.
 - [ ] Uji perangkat Android.
 
@@ -66,3 +70,5 @@ APK release dari workflow belum ditandatangani dengan keystore produksi; gunakan
 - Pengujian unit mencakup pembacaan nominal berformat Rupiah.
 - Mesin hitung portofolio memproses transaksi beli/jual secara kronologis, memasukkan biaya ke modal pembelian, dan mengurangi modal secara proporsional saat penjualan.
 - Penjualan yang melebihi unit tersedia ditolak agar posisi aset tidak menjadi negatif.
+
+- Buku kas investasi terpisah dari daftar aset kas manual. Saldo rekonsiliasi dihitung dari saldo awal/setoran dikurangi penarikan dan pembelian, ditambah hasil penjualan serta pendapatan bersih, lalu dikurangi biaya investasi. Perubahan harga pasar tidak dianggap sebagai arus kas. Catat saldo awal satu kali saat mulai menggunakan buku kas; transaksi beli/jual, pendapatan, dan biaya tidak perlu dicatat ulang sebagai setoran atau penarikan.
