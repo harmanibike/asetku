@@ -166,6 +166,41 @@ class LocalDb {
         throw const FormatException('Riwayat transaksi merujuk aset yang tidak tersedia.');
       }
     }
+    // Validate each restored portfolio in chronological order before
+    // replacing any existing local data. This prevents a malformed backup
+    // (for example, a sale before the first purchase) from breaking reports.
+    final transactionsByAsset = <int, List<Map<String, Object?>>>{};
+    for (final row in transactions) {
+      final assetId = (row['asset_id'] as num).toInt();
+      transactionsByAsset.putIfAbsent(assetId, () => []).add(row);
+    }
+    for (final entry in transactionsByAsset.entries) {
+      final ordered = entry.value
+        ..sort((a, b) {
+          final byDate = (a['transaction_date'] as String)
+              .compareTo(b['transaction_date'] as String);
+          return byDate != 0
+              ? byDate
+              : (a['id'] as num).compareTo(b['id'] as num);
+        });
+      try {
+        calculatePosition(ordered.map((row) => PortfolioTransaction(
+          type: row['type'] as String,
+          units: (row['units'] as num).toDouble(),
+          unitPrice: (row['unit_price'] as num).toDouble(),
+          fee: (row['fee'] as num).toDouble(),
+          date: DateTime.parse(row['transaction_date'] as String),
+        )));
+      } on ArgumentError catch (error) {
+        throw FormatException(
+          'Urutan transaksi pada aset ID ${entry.key} tidak valid: ${error.message}',
+        );
+      } on FormatException {
+        throw FormatException(
+          'Tanggal transaksi pada aset ID ${entry.key} tidak valid.',
+        );
+      }
+    }
     for (final row in marketPrices) {
       if (row['id'] is! num || row['asset_id'] is! num || !assetIds.contains(row['asset_id']) || row['unit_price'] is! num || (row['unit_price'] as num) < 0 || row['source'] is! String || row['updated_at'] is! String || !marketPriceAssetIds.add(row['asset_id'])) {
         throw const FormatException('Data harga pasar tidak valid atau duplikat.');
