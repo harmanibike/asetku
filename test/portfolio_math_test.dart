@@ -69,6 +69,42 @@ void main() {
       );
     });
 
+    test('menerima penjualan bertanggal mundur jika unit tersedia pada tanggal itu', () {
+      final position = calculatePosition([
+        PortfolioTransaction(
+          type: 'buy', units: 10, unitPrice: 100,
+          date: DateTime(2025, 1, 1),
+        ),
+        PortfolioTransaction(
+          type: 'sell', units: 10, unitPrice: 130,
+          date: DateTime(2025, 3, 1),
+        ),
+        PortfolioTransaction(
+          type: 'sell', units: 5, unitPrice: 120,
+          date: DateTime(2025, 2, 1),
+        ),
+      ]);
+
+      expect(position.units, 0);
+      expect(position.realizedProfitLoss, 250);
+    });
+
+    test('menolak penjualan mundur yang terjadi sebelum pembelian', () {
+      expect(
+        () => calculatePosition([
+          PortfolioTransaction(
+            type: 'buy', units: 10, unitPrice: 100,
+            date: DateTime(2025, 2, 1),
+          ),
+          PortfolioTransaction(
+            type: 'sell', units: 5, unitPrice: 120,
+            date: DateTime(2025, 1, 1),
+          ),
+        ]),
+        throwsArgumentError,
+      );
+    });
+
     test('mengurutkan transaksi berdasarkan tanggal', () {
       final position = calculatePosition([
         PortfolioTransaction(
