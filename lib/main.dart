@@ -80,7 +80,14 @@ class LocalDb {
     for (final row in income) incomeIn += (row['gross_amount'] as num).toDouble() - (row['tax'] as num).toDouble();
     final expenses = await d.query('investment_expenses');
     for (final row in expenses) expensesOut += (row['amount'] as num).toDouble();
-    final balance = externalIn - withdrawals - buyOut + sellIn + incomeIn - expensesOut;
+    final balance = calculateInvestmentCashBalance(
+      openingAndDeposits: externalIn,
+      withdrawals: withdrawals,
+      purchases: buyOut,
+      sales: sellIn,
+      netIncome: incomeIn,
+      expenses: expensesOut,
+    );
     return {'external_in': externalIn, 'withdrawals': withdrawals, 'buy_out': buyOut, 'sell_in': sellIn, 'income_in': incomeIn, 'expenses_out': expensesOut, 'balance': balance, 'movements': movements, 'trade_count': trades.length, 'income_count': income.length, 'expense_count': expenses.length};
   }
   Future<void> addAsset(String name, String category, double cost, double value) async { await (await db).insert('assets', {'name': name, 'category': category, 'cost': cost, 'value': value, 'created_at': DateTime.now().toIso8601String()}); }
