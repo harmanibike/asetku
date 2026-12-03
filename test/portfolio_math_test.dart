@@ -28,6 +28,22 @@ void main() {
       expect(position.totalSellFees, 5);
     });
 
+    test('mempertahankan urutan input untuk transaksi pada waktu yang sama', () {
+      final sameTime = DateTime(2025, 3, 1, 10, 0);
+      final position = calculatePosition([
+        PortfolioTransaction(
+          type: 'buy', units: 2, unitPrice: 100, date: sameTime,
+        ),
+        PortfolioTransaction(
+          type: 'sell', units: 1, unitPrice: 150, date: sameTime,
+        ),
+      ]);
+
+      expect(position.units, 1);
+      expect(position.costBasis, 100);
+      expect(position.realizedProfitLoss, 50);
+    });
+
     test('menolak penjualan melebihi unit yang dimiliki', () {
       expect(
         () => calculatePosition([
