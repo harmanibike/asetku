@@ -58,8 +58,9 @@ class LocalDb {
       final asset = await txn.query('assets', columns: ['id'], where: 'id = ?', whereArgs: [assetId], limit: 1);
       if (asset.isEmpty) throw ArgumentError('Aset tidak ditemukan.');
       final rows = await txn.query('asset_transactions', where: 'asset_id = ?', whereArgs: [assetId], orderBy: 'transaction_date ASC, id ASC');
-      final current = calculatePosition(rows.map((r) => PortfolioTransaction(type: r['type'] as String, units: (r['units'] as num).toDouble(), unitPrice: (r['unit_price'] as num).toDouble(), fee: (r['fee'] as num).toDouble(), date: DateTime.parse(r['transaction_date'] as String))));
-      if (tx.type == 'sell' && tx.units > current.units + 1e-9) throw ArgumentError('Jumlah jual melebihi unit tersedia: ${current.units}');
+      // Validate against the full chronological ledger after insertion.
+      // Checking only the current balance incorrectly rejects valid backdated
+      // sales when later sales have already reduced today's position.
       await txn.insert('asset_transactions', {'asset_id': assetId, 'type': tx.type, 'units': tx.units, 'unit_price': tx.unitPrice, 'fee': tx.fee, 'transaction_date': (tx.date ?? DateTime.now()).toIso8601String(), 'note': note, 'created_at': DateTime.now().toIso8601String()});
       final updatedRows = await txn.query('asset_transactions', where: 'asset_id = ?', whereArgs: [assetId], orderBy: 'transaction_date ASC, id ASC');
       final position = calculatePosition(updatedRows.map((r) => PortfolioTransaction(type: r['type'] as String, units: (r['units'] as num).toDouble(), unitPrice: (r['unit_price'] as num).toDouble(), fee: (r['fee'] as num).toDouble(), date: DateTime.parse(r['transaction_date'] as String))));
@@ -787,11 +788,33 @@ Future<void> marketPriceDialog(BuildContext context, int assetId) async {
 
 Future<void> transactionDialog(BuildContext context, int assetId) async {
   final units = TextEditingController(), price = TextEditingController(), fee = TextEditingController(text: '0'), note = TextEditingController();
+  DateTime transactionDate = DateTime.now();
   String type = 'buy'; final form = GlobalKey<FormState>();
   final ok = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) => AlertDialog(
     title: const Text('Catat transaksi'),
     content: Form(key: form, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
       SegmentedButton<String>(segments: const [ButtonSegment(value: 'buy', label: Text('Beli')), ButtonSegment(value: 'sell', label: Text('Jual'))], selected: {type}, onSelectionChanged: (v) => setLocal(() => type = v.first)),
+      OutlinedButton.icon(
+        icon: const Icon(Icons.calendar_today_outlined),
+        label: Text('Tanggal transaksi: ${DateFormat('dd MMM yyyy').format(transactionDate)}'),
+        onPressed: () async {
+          final selected = await showDatePicker(
+            context: ctx,
+            initialDate: transactionDate,
+            firstDate: DateTime(1900),
+            lastDate: DateTime.now(),
+            helpText: 'Pilih tanggal transaksi',
+          );
+          if (selected != null) {
+            setLocal(() => transactionDate = DateTime(
+              selected.year, selected.month, selected.day,
+              transactionDate.hour, transactionDate.minute,
+              transactionDate.second, transactionDate.millisecond,
+              transactionDate.microsecond,
+            ));
+          }
+        },
+      ),
       TextFormField(controller: units, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Jumlah unit'), validator: (v) => (double.tryParse((v ?? '').replaceAll(',', '.')) ?? 0) <= 0 ? 'Jumlah unit tidak valid' : null),
       TextFormField(controller: price, keyboardType: TextInputType.number, inputFormatters: [RupiahInputFormatter()], decoration: const InputDecoration(labelText: 'Harga per unit (Rp)'), validator: (v) => parseNominal(v ?? '') <= 0 ? 'Harga wajib diisi' : null),
       TextField(controller: fee, keyboardType: TextInputType.number, inputFormatters: [RupiahInputFormatter()], decoration: const InputDecoration(labelText: 'Biaya transaksi (Rp)')),
@@ -800,7 +823,7 @@ Future<void> transactionDialog(BuildContext context, int assetId) async {
     actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')), FilledButton(onPressed: () { if (form.currentState!.validate()) Navigator.pop(ctx, true); }, child: const Text('Simpan'))],
   )));
   if (ok == true) {
-    final tx = PortfolioTransaction(type: type, units: double.parse(units.text.replaceAll(',', '.')), unitPrice: parseNominal(price.text).toDouble(), fee: parseNominal(fee.text).toDouble(), date: DateTime.now());
+    final tx = PortfolioTransaction(type: type, units: double.parse(units.text.replaceAll(',', '.')), unitPrice: parseNominal(price.text).toDouble(), fee: parseNominal(fee.text).toDouble(), date: transactionDate);
     try {
       if (type == 'sell') { final current = await LocalDb.instance.positionForAsset(assetId); if (tx.units > current.units + 1e-9) throw ArgumentError('Jumlah jual melebihi unit tersedia: ' + current.units.toString()); }
       await LocalDb.instance.addTransaction(assetId, tx, note: note.text.trim());
