@@ -277,6 +277,8 @@ class LocalDb {
     var sellFees = 0.0;
     var buyCount = 0;
     var sellCount = 0;
+    var portfolioValue = 0.0;
+    var portfolioCost = 0.0;
     final assetResults = <Map<String, Object?>>[];
     for (final asset in assets) {
       final id = asset['id'] as int;
@@ -285,6 +287,7 @@ class LocalDb {
         final byDate = (a['transaction_date'] as String).compareTo(b['transaction_date'] as String);
         return byDate != 0 ? byDate : (a['id'] as int).compareTo(b['id'] as int);
       });
+      if (rows.isEmpty) continue;
       final position = calculatePosition(rows.map((r) => PortfolioTransaction(
         type: r['type'] as String,
         units: (r['units'] as num).toDouble(),
@@ -292,32 +295,41 @@ class LocalDb {
         fee: (r['fee'] as num).toDouble(),
         date: DateTime.parse(r['transaction_date'] as String),
       )));
-      realized += position.realizedProfitLoss;
+      final value = (asset['value'] as num).toDouble();
+      final unrealized = value - position.costBasis;
+      final assetRealized = position.realizedProfitLoss;
+      realized += assetRealized;
       buyFees += position.totalBuyFees;
       sellFees += position.totalSellFees;
       buyCount += rows.where((r) => r['type'] == 'buy').length;
       sellCount += rows.where((r) => r['type'] == 'sell').length;
-      if (rows.isNotEmpty) {
-        assetResults.add({
-          'id': id,
-          'name': asset['name'],
-          'category': asset['category'],
-          'realized': position.realizedProfitLoss,
-          'units': position.units,
-          'cost': position.costBasis,
-          'value': (asset['value'] as num).toDouble(),
-        });
-      }
+      portfolioValue += value;
+      portfolioCost += position.costBasis;
+      assetResults.add({
+        'id': id,
+        'name': asset['name'],
+        'category': asset['category'],
+        'realized': assetRealized,
+        'unrealized': unrealized,
+        'total_pnl': assetRealized + unrealized,
+        'units': position.units,
+        'cost': position.costBasis,
+        'value': value,
+      });
     }
     final totalValue = assets.fold<double>(0, (sum, r) => sum + (r['value'] as num).toDouble());
     final totalCost = assets.fold<double>(0, (sum, r) => sum + (r['cost'] as num).toDouble());
     final debts = await d.rawQuery('SELECT COALESCE(SUM(amount),0) AS total FROM debts');
     final totalDebts = (debts.first['total'] as num).toDouble();
+    final unrealized = portfolioValue - portfolioCost;
     return {
       'asset_value': totalValue,
       'asset_cost': totalCost,
-      'unrealized': totalValue - totalCost,
+      'portfolio_value': portfolioValue,
+      'portfolio_cost': portfolioCost,
+      'unrealized': unrealized,
       'realized': realized,
+      'total_pnl': realized + unrealized,
       'buy_fees': buyFees,
       'sell_fees': sellFees,
       'fees': buyFees + sellFees,
@@ -573,7 +585,10 @@ class _PortfolioReportPageState extends State<PortfolioReportPage> {
       ['Total utang', report['debts']],
       ['Kekayaan bersih', report['net_worth']],
       ['Laba/rugi terealisasi', report['realized']],
-      ['Selisih nilai aset terhadap modal', report['unrealized']],
+      ['Nilai pasar portofolio investasi', report['portfolio_value']],
+      ['Modal tersisa portofolio investasi', report['portfolio_cost']],
+      ['Laba/rugi belum terealisasi', report['unrealized']],
+      ['Total laba/rugi investasi', report['total_pnl']],
       ['Biaya beli', report['buy_fees']],
       ['Biaya jual', report['sell_fees']],
       [],
@@ -655,8 +670,10 @@ class _PortfolioReportPageState extends State<PortfolioReportPage> {
         Row(children: [
           Expanded(child: Metric(title: 'Laba/rugi terealisasi', value: rupiah(realized), icon: Icons.check_circle_outline)),
           const SizedBox(width: 10),
-          Expanded(child: Metric(title: 'Selisih nilai aset terhadap modal', value: rupiah(unrealized), icon: Icons.trending_up)),
+          Expanded(child: Metric(title: 'Laba/rugi belum terealisasi', value: rupiah(unrealized), icon: Icons.trending_up)),
         ]),
+        const SizedBox(height: 8),
+        Metric(title: 'Total laba/rugi investasi', value: rupiah(r['total_pnl'] as num), icon: Icons.account_balance_wallet_outlined),
         const SizedBox(height: 8),
         Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(children: [
           positionLine('Biaya beli', rupiah(r['buy_fees'] as num)),
@@ -674,8 +691,9 @@ class _PortfolioReportPageState extends State<PortfolioReportPage> {
         else
           ...assetRows.map((a) => Card(child: ListTile(
             title: Text(a['name'] as String, style: const TextStyle(fontWeight: FontWeight.w700)),
-            subtitle: Text('${a['category']} • ${(a['units'] as num).toStringAsFixed(6)} unit'),
-            trailing: Text(rupiah(a['realized'] as num), style: TextStyle(fontWeight: FontWeight.w700, color: (a['realized'] as num) >= 0 ? Colors.green : Colors.red)),
+            subtitle: Text('${a['category']} • ${(a['units'] as num).toStringAsFixed(6)} unit\\nTerealisasi: ${rupiah(a['realized'] as num)} • Belum terealisasi: ${rupiah(a['unrealized'] as num)}'),
+            isThreeLine: true,
+            trailing: Text(rupiah(a['total_pnl'] as num), style: TextStyle(fontWeight: FontWeight.w700, color: (a['total_pnl'] as num) >= 0 ? Colors.green : Colors.red)),
           ))),
         const SizedBox(height: 16),
         Text('Transaksi (${recent.length})', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
