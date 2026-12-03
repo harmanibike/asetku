@@ -167,7 +167,7 @@ class LocalDb {
     await d.insert('investment_expenses', {'asset_id': assetId, 'type': type, 'amount': amount, 'expense_date': date.toIso8601String(), 'note': note, 'created_at': DateTime.now().toIso8601String()});
   }
   Future<void> updateInvestmentExpense(int id, int assetId, String type, double amount, DateTime date, {String note = ''}) async {
-    if (!['admin', 'custody', 'other'].contains(type) || !amount.isFinite || amount <= 0) throw ArgumentError('Jenis atau nominal biaya tidak valid.');
+    if (!['admin', 'custody', 'tax', 'other'].contains(type) || !amount.isFinite || amount <= 0) throw ArgumentError('Jenis atau nominal biaya tidak valid.');
     await (await db).update('investment_expenses', {'type': type, 'amount': amount, 'expense_date': date.toIso8601String(), 'note': note}, where: 'id = ? AND asset_id = ?', whereArgs: [id, assetId]);
   }
   Future<void> deleteInvestmentExpense(int id, int assetId) async => (await db).delete('investment_expenses', where: 'id = ? AND asset_id = ?', whereArgs: [id, assetId]);
@@ -492,6 +492,7 @@ class LocalDb {
     final debts = await d.rawQuery('SELECT COALESCE(SUM(amount),0) AS total FROM debts');
     final totalDebts = (debts.first['total'] as num).toDouble();
     final unrealized = portfolioValue - portfolioCost;
+    final cash = await cashReconciliation();
     return {
       'asset_value': totalValue,
       'asset_cost': totalCost,
@@ -523,6 +524,14 @@ class LocalDb {
       'net_worth': totalValue - totalDebts,
       'assets': assetResults,
       'all_transactions': transactions,
+      'cash_balance': cash['balance'],
+      'cash_external_in': cash['external_in'],
+      'cash_withdrawals': cash['withdrawals'],
+      'cash_buy_out': cash['buy_out'],
+      'cash_sell_in': cash['sell_in'],
+      'cash_income_in': cash['income_in'],
+      'cash_expenses_out': cash['expenses_out'],
+      'all_cash_movements': cash['movements'],
     };
   }
 
@@ -783,6 +792,13 @@ class _PortfolioReportPageState extends State<PortfolioReportPage> {
       ['Biaya investasi lainnya', report['other_expenses']],
       ['Total biaya investasi terpisah', report['total_expenses']],
       ['Total hasil investasi setelah biaya', report['total_pnl']],
+      ['Estimasi saldo kas investasi', report['cash_balance']],
+      ['Saldo awal + setoran kas', report['cash_external_in']],
+      ['Penarikan kas', report['cash_withdrawals']],
+      ['Arus kas pembelian', report['cash_buy_out']],
+      ['Arus kas penjualan bersih', report['cash_sell_in']],
+      ['Arus kas pendapatan bersih', report['cash_income_in']],
+      ['Arus kas biaya investasi', report['cash_expenses_out']],
       ['Biaya beli', report['buy_fees']],
       ['Biaya jual', report['sell_fees']],
       [],
@@ -794,6 +810,10 @@ class _PortfolioReportPageState extends State<PortfolioReportPage> {
       ['RIWAYAT BIAYA INVESTASI'],
       ['Tanggal', 'Aset', 'Jenis biaya', 'Jumlah', 'Catatan'],
       ...((report['all_expenses'] as List<Map<String, Object?>>).map((e) => [e['expense_date'], e['asset_name'], e['type'] == 'admin' ? 'Administrasi' : e['type'] == 'custody' ? 'Kustodian' : e['type'] == 'tax' ? 'Pajak lainnya' : 'Lainnya', e['amount'], e['note']])),
+      [],
+      ['RIWAYAT SALDO AWAL / SETORAN / PENARIKAN'],
+      ['Tanggal', 'Jenis', 'Nominal', 'Catatan'],
+      ...((report['all_cash_movements'] as List<Map<String, Object?>>).map((m) => [m['movement_date'], m['type'] == 'opening' ? 'Saldo awal' : m['type'] == 'deposit' ? 'Setoran' : 'Penarikan', m['amount'], m['note']])),
       [],
       ['RIWAYAT TRANSAKSI'],
       ['Tanggal', 'Aset', 'Jenis', 'Unit', 'Harga per unit', 'Biaya', 'Nilai transaksi', 'Catatan'],
@@ -915,7 +935,7 @@ class _PortfolioReportPageState extends State<PortfolioReportPage> {
         const Text('Biaya investasi', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
         const SizedBox(height: 8),
         if (allExpenses.isEmpty) const Card(child: Padding(padding: EdgeInsets.all(14), child: Text('Belum ada biaya administrasi atau kustodian yang dicatat.')))
-        else ...allExpenses.take(100).map((e) => ListTile(dense: true, title: Text(e['type'] == 'admin' ? 'Administrasi' : e['type'] == 'custody' ? 'Kustodian' : 'Biaya lainnya'), subtitle: Text('${e['asset_name']} • ${DateFormat('dd MMM yyyy').format(DateTime.parse(e['expense_date'] as String))}'), trailing: Text('-${rupiah(e['amount'] as num)}'))),
+        else ...allExpenses.take(100).map((e) => ListTile(dense: true, title: Text(e['type'] == 'admin' ? 'Administrasi' : e['type'] == 'custody' ? 'Kustodian' : e['type'] == 'tax' ? 'Pajak lainnya' : 'Biaya lainnya'), subtitle: Text('${e['asset_name']} • ${DateFormat('dd MMM yyyy').format(DateTime.parse(e['expense_date'] as String))}'), trailing: Text('-${rupiah(e['amount'] as num)}'))),
         const SizedBox(height: 16),
         Text('Transaksi (${recent.length})', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
         const SizedBox(height: 8),
