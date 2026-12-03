@@ -94,3 +94,20 @@ PortfolioPosition calculatePosition(
     totalSellFees: sellFees,
   );
 }
+
+
+/// Reconciles investment cash without treating market-value changes as cash.
+double calculateInvestmentCashBalance({
+  required double openingAndDeposits,
+  required double withdrawals,
+  required double purchases,
+  required double sales,
+  required double netIncome,
+  required double expenses,
+}) {
+  final values = [openingAndDeposits, withdrawals, purchases, sales, netIncome, expenses];
+  if (values.any((value) => !value.isFinite || value < 0)) {
+    throw ArgumentError('Komponen arus kas harus berupa angka valid dan tidak negatif.');
+  }
+  return openingAndDeposits - withdrawals - purchases + sales + netIncome - expenses;
+}
