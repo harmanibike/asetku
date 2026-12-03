@@ -1273,6 +1273,7 @@ class _CashFlowPageState extends State<CashFlowPage> {
             const SizedBox(height: 6),
             const Text('Saldo ini dihitung dari seluruh riwayat yang dicatat. Cocokkan dengan saldo rekening/broker sebenarnya.', style: TextStyle(fontSize: 12)),
           ]))),
+          if (balance < 0) const Card(color: Color(0xFFFFF1F0), child: Padding(padding: EdgeInsets.all(12), child: Text('Saldo kas terhitung negatif. Periksa apakah saldo awal atau setoran belum dicatat, atau cocokkan tanggal transaksi dan penarikan.', style: TextStyle(color: Color(0xFFB42318))))),
           const SizedBox(height: 10),
           Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(children: [
             positionLine('Saldo awal + setoran', rupiah(r['external_in'] as num)),
