@@ -113,7 +113,7 @@ void main() {
     test('menerima penjualan bertanggal mundur jika unit tersedia pada tanggal itu', () {
       final position = calculatePosition([
         PortfolioTransaction(
-          type: 'buy', units: 10, unitPrice: 100,
+          type: 'buy', units: 15, unitPrice: 100,
           date: DateTime(2025, 1, 1),
         ),
         PortfolioTransaction(
@@ -127,7 +127,7 @@ void main() {
       ]);
 
       expect(position.units, 0);
-      expect(position.realizedProfitLoss, 250);
+      expect(position.realizedProfitLoss, 400);
     });
 
     test('menolak penjualan mundur yang terjadi sebelum pembelian', () {
