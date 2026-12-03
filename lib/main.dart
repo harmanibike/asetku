@@ -342,7 +342,7 @@ class LocalDb {
         final byDate = (a['transaction_date'] as String).compareTo(b['transaction_date'] as String);
         return byDate != 0 ? byDate : (a['id'] as int).compareTo(b['id'] as int);
       });
-      if (rows.isEmpty) continue;
+      if (rows.isEmpty && !incomeByAsset.containsKey(id)) continue;
       final position = calculatePosition(rows.map((r) => PortfolioTransaction(
         type: r['type'] as String,
         units: (r['units'] as num).toDouble(),
@@ -351,15 +351,17 @@ class LocalDb {
         date: DateTime.parse(r['transaction_date'] as String),
       )));
       final value = (asset['value'] as num).toDouble();
-      final unrealized = value - position.costBasis;
+      final unrealized = rows.isEmpty ? 0.0 : value - position.costBasis;
       final assetRealized = position.realizedProfitLoss;
       realized += assetRealized;
       buyFees += position.totalBuyFees;
       sellFees += position.totalSellFees;
       buyCount += rows.where((r) => r['type'] == 'buy').length;
       sellCount += rows.where((r) => r['type'] == 'sell').length;
-      portfolioValue += value;
-      portfolioCost += position.costBasis;
+      if (rows.isNotEmpty) {
+        portfolioValue += value;
+        portfolioCost += position.costBasis;
+      }
       assetResults.add({
         'id': id,
         'name': asset['name'],
@@ -895,7 +897,7 @@ class _AssetDetailPageState extends State<AssetDetailPage> {
           OutlinedButton.icon(onPressed: () async { await investmentIncomeDialog(context, id); if (mounted) setState(() => revision++); widget.changed(); }, icon: const Icon(Icons.add_card_outlined), label: const Text('Catat dividen / kupon')),
           const SizedBox(height: 12), const Text('Riwayat pendapatan', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
           if (income.isEmpty) const Text('Belum ada dividen atau kupon.'),
-          ...income.map((i) { final net = (i['gross_amount'] as num) - (i['tax'] as num); return Card(child: ListTile(title: Text(i['type'] == 'dividend' ? 'Dividen' : 'Kupon obligasi / SBN'), subtitle: Text('${DateFormat('dd MMM yyyy').format(DateTime.parse(i['received_date'] as String))} • Bruto ${rupiah(i['gross_amount'] as num)} • Pajak ${rupiah(i['tax'] as num)}'), trailing: Text(rupiah(net), style: const TextStyle(fontWeight: FontWeight.w700)))); }),
+          ...income.map((i) { final net = (i['gross_amount'] as num) - (i['tax'] as num); return Card(child: ListTile(title: Text(i['type'] == 'dividend' ? 'Dividen' : 'Kupon obligasi / SBN'), subtitle: Text('${DateFormat('dd MMM yyyy').format(DateTime.parse(i['received_date'] as String))} • Bruto ${rupiah(i['gross_amount'] as num)} • Pajak ${rupiah(i['tax'] as num)}'), trailing: Row(mainAxisSize: MainAxisSize.min, children: [Text(rupiah(net), style: const TextStyle(fontWeight: FontWeight.w700)), PopupMenuButton<String>(onSelected: (v) async { if (v == 'edit') { await investmentIncomeDialog(context, id, existing: i); } else if (v == 'delete') { final confirm = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(title: const Text('Hapus pendapatan?'), content: const Text('Catatan pendapatan ini akan dihapus.'), actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Hapus'))])); if (confirm == true) await LocalDb.instance.deleteInvestmentIncome(i['id'] as int, id); } if (mounted) { setState(() => revision++); widget.changed(); } }, itemBuilder: (_) => const [PopupMenuItem(value: 'edit', child: Text('Edit')), PopupMenuItem(value: 'delete', child: Text('Hapus'))])]))); }),
           const SizedBox(height: 12), const Text('Riwayat transaksi', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
           if (rows.isEmpty) const Text('Belum ada transaksi beli atau jual.'),
           ...rows.map((r) { final buy = r['type'] == 'buy'; return Card(child: ListTile(
@@ -962,15 +964,16 @@ Future<void> marketPriceDialog(BuildContext context, int assetId) async {
 }
 
 
-Future<void> investmentIncomeDialog(BuildContext context, int assetId) async {
-  final gross = TextEditingController();
-  final tax = TextEditingController(text: '0');
-  final note = TextEditingController();
-  DateTime receivedDate = DateTime.now();
-  String type = 'dividend';
+Future<void> investmentIncomeDialog(BuildContext context, int assetId, {Map<String, Object?>? existing}) async {
+  final editing = existing != null;
+  final gross = TextEditingController(text: editing ? NumberFormat.decimalPattern('id_ID').format((existing['gross_amount'] as num).round()) : '');
+  final tax = TextEditingController(text: editing ? NumberFormat.decimalPattern('id_ID').format((existing['tax'] as num).round()) : '0');
+  final note = TextEditingController(text: editing ? existing['note'] as String : '');
+  DateTime receivedDate = editing ? DateTime.parse(existing['received_date'] as String) : DateTime.now();
+  String type = editing ? existing['type'] as String : 'dividend';
   final form = GlobalKey<FormState>();
   final ok = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) => AlertDialog(
-    title: const Text('Catat pendapatan investasi'),
+    title: Text(editing ? 'Edit pendapatan investasi' : 'Catat pendapatan investasi'),
     content: Form(key: form, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
       SegmentedButton<String>(segments: const [ButtonSegment(value: 'dividend', label: Text('Dividen')), ButtonSegment(value: 'coupon', label: Text('Kupon'))], selected: {type}, onSelectionChanged: (v) => setLocal(() => type = v.first)),
       OutlinedButton.icon(onPressed: () async { final selected = await showDatePicker(context: ctx, initialDate: receivedDate.isAfter(DateTime.now()) ? DateTime.now() : receivedDate, firstDate: DateTime(1900), lastDate: DateTime.now()); if (selected != null) setLocal(() => receivedDate = selected); }, icon: const Icon(Icons.calendar_today_outlined), label: Text('Tanggal diterima: ${DateFormat('dd MMM yyyy').format(receivedDate)}')),
@@ -983,7 +986,13 @@ Future<void> investmentIncomeDialog(BuildContext context, int assetId) async {
     actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')), FilledButton(onPressed: () { if (form.currentState!.validate()) Navigator.pop(ctx, true); }, child: const Text('Simpan'))],
   )));
   if (ok == true) {
-    try { await LocalDb.instance.addInvestmentIncome(assetId, type, parseNominal(gross.text).toDouble(), parseNominal(tax.text).toDouble(), receivedDate, note: note.text.trim()); }
+    try {
+      if (editing) {
+        await LocalDb.instance.updateInvestmentIncome(existing['id'] as int, assetId, type, parseNominal(gross.text).toDouble(), parseNominal(tax.text).toDouble(), receivedDate, note: note.text.trim());
+      } else {
+        await LocalDb.instance.addInvestmentIncome(assetId, type, parseNominal(gross.text).toDouble(), parseNominal(tax.text).toDouble(), receivedDate, note: note.text.trim());
+      }
+    }
     catch (e) { if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('ArgumentError: ', '')))); }
   }
   gross.dispose(); tax.dispose(); note.dispose();
