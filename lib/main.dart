@@ -1060,12 +1060,12 @@ class _AssetDetailPageState extends State<AssetDetailPage> {
           OutlinedButton.icon(onPressed: () async { await investmentIncomeDialog(context, id); if (mounted) setState(() => revision++); widget.changed(); }, icon: const Icon(Icons.add_card_outlined), label: const Text('Catat dividen / kupon')),
           const SizedBox(height: 12), const Text('Riwayat pendapatan', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
           if (income.isEmpty) const Text('Belum ada dividen atau kupon.'),
-          ...income.map((i) { final net = (i['gross_amount'] as num) - (i['tax'] as num); return Card(child: ListTile(title: Text(i['type'] == 'dividend' ? 'Dividen' : 'Kupon obligasi / SBN'), subtitle: Text('${DateFormat('dd MMM yyyy').format(DateTime.parse(i['received_date'] as String))} • Bruto ${rupiah(i['gross_amount'] as num)} • Pajak ${rupiah(i['tax'] as num)}'), trailing: Row(mainAxisSize: MainAxisSize.min, children: [Text(rupiah(net), style: const TextStyle(fontWeight: FontWeight.w700)), PopupMenuButton<String>(onSelected: (v) async { if (v == 'edit') { await investmentIncomeDialog(context, id, existing: i); } else if (v == 'delete') { final confirm = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(title: const Text('Hapus pendapatan?'), content: const Text('Catatan pendapatan ini akan dihapus.'), actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Hapus'))])); if (confirm == true) await LocalDb.instance.deleteInvestmentIncome(i['id'] as int, id); } if (mounted) { setState(() => revision++); widget.changed(); } }, itemBuilder: (_) => const [PopupMenuItem(value: 'edit', child: Text('Edit')), PopupMenuItem(value: 'delete', child: Text('Hapus'))])]))); }),
+          ...income.map((i) => incomeHistoryTile(context, id, i, () { if (mounted) setState(() => revision++); widget.changed(); })),
           const SizedBox(height: 12),
           OutlinedButton.icon(onPressed: () async { await investmentExpenseDialog(context, id); if (mounted) setState(() => revision++); widget.changed(); }, icon: const Icon(Icons.receipt_long_outlined), label: const Text('Catat biaya administrasi / kustodian')),
           const SizedBox(height: 12), const Text('Riwayat biaya investasi', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
           if (expenses.isEmpty) const Text('Belum ada biaya investasi.'),
-          ...expenses.map((e) => Card(child: ListTile(title: Text(e['type'] == 'admin' ? 'Administrasi' : e['type'] == 'custody' ? 'Kustodian' : 'Biaya lainnya'), subtitle: Text('${DateFormat('dd MMM yyyy').format(DateTime.parse(e['expense_date'] as String))} • ${e['note']}'), trailing: Row(mainAxisSize: MainAxisSize.min, children: [Text('-${rupiah(e['amount'] as num)}'), PopupMenuButton<String>(onSelected: (v) async { if (v == 'edit') await investmentExpenseDialog(context, id, existing: e); else { final confirm = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(title: const Text('Hapus biaya?'), content: const Text('Catatan biaya ini akan dihapus.'), actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Hapus'))])); if (confirm == true) await LocalDb.instance.deleteInvestmentExpense(e['id'] as int, id); } if (mounted) { setState(() => revision++); widget.changed(); } }, itemBuilder: (_) => const [PopupMenuItem(value: 'edit', child: Text('Edit')), PopupMenuItem(value: 'delete', child: Text('Hapus'))])]))),
+          ...expenses.map((e) => expenseHistoryTile(context, id, e, () { if (mounted) setState(() => revision++); widget.changed(); })),
           const SizedBox(height: 12), const Text('Riwayat transaksi', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
           if (rows.isEmpty) const Text('Belum ada transaksi beli atau jual.'),
           ...rows.map((r) { final buy = r['type'] == 'buy'; return Card(child: ListTile(
@@ -1112,6 +1112,74 @@ class _AssetDetailPageState extends State<AssetDetailPage> {
       }));
   }
 }
+
+Widget incomeHistoryTile(BuildContext context, int assetId, Map<String, Object?> row, VoidCallback changed) {
+  final net = (row['gross_amount'] as num) - (row['tax'] as num);
+  return Card(child: ListTile(
+    title: Text(row['type'] == 'dividend' ? 'Dividen' : 'Kupon obligasi / SBN'),
+    subtitle: Text('${DateFormat('dd MMM yyyy').format(DateTime.parse(row['received_date'] as String))} • Bruto ${rupiah(row['gross_amount'] as num)} • Pajak ${rupiah(row['tax'] as num)}'),
+    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+      Text(rupiah(net)),
+      PopupMenuButton<String>(
+        onSelected: (value) async {
+          if (value == 'edit') {
+            await investmentIncomeDialog(context, assetId, existing: row);
+          } else {
+            final confirm = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+              title: const Text('Hapus pendapatan?'),
+              content: const Text('Catatan pendapatan ini akan dihapus.'),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')),
+                FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Hapus')),
+              ],
+            ));
+            if (confirm == true) await LocalDb.instance.deleteInvestmentIncome(row['id'] as int, assetId);
+          }
+          changed();
+        },
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: 'edit', child: Text('Edit')),
+          PopupMenuItem(value: 'delete', child: Text('Hapus')),
+        ],
+      ),
+    ]),
+  ));
+}
+
+Widget expenseHistoryTile(BuildContext context, int assetId, Map<String, Object?> row, VoidCallback changed) {
+  final type = row['type'] as String;
+  final title = type == 'admin' ? 'Administrasi' : type == 'custody' ? 'Kustodian' : type == 'tax' ? 'Pajak lainnya' : 'Biaya lainnya';
+  return Card(child: ListTile(
+    title: Text(title),
+    subtitle: Text('${DateFormat('dd MMM yyyy').format(DateTime.parse(row['expense_date'] as String))} • ${row['note']}'),
+    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+      Text('-${rupiah(row['amount'] as num)}'),
+      PopupMenuButton<String>(
+        onSelected: (value) async {
+          if (value == 'edit') {
+            await investmentExpenseDialog(context, assetId, existing: row);
+          } else {
+            final confirm = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+              title: const Text('Hapus biaya?'),
+              content: const Text('Catatan biaya ini akan dihapus.'),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')),
+                FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Hapus')),
+              ],
+            ));
+            if (confirm == true) await LocalDb.instance.deleteInvestmentExpense(row['id'] as int, assetId);
+          }
+          changed();
+        },
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: 'edit', child: Text('Edit')),
+          PopupMenuItem(value: 'delete', child: Text('Hapus')),
+        ],
+      ),
+    ]),
+  ));
+}
+
 Widget positionLine(String a, String b) => Padding(padding: const EdgeInsets.symmetric(vertical: 5), child: Row(children: [Expanded(child: Text(a)), Text(b, style: const TextStyle(fontWeight: FontWeight.w700))]));
 Future<void> marketPriceDialog(BuildContext context, int assetId) async {
   final existing = await LocalDb.instance.marketPriceForAsset(assetId);
