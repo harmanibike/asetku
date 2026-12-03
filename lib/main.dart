@@ -123,7 +123,7 @@ class LocalDb {
   Future<void> deleteInvestmentIncome(int id, int assetId) async => (await db).delete('investment_income', where: 'id = ? AND asset_id = ?', whereArgs: [id, assetId]);
   Future<List<Map<String, Object?>>> expensesForAsset(int assetId) async => (await db).query('investment_expenses', where: 'asset_id = ?', whereArgs: [assetId], orderBy: 'expense_date DESC, id DESC');
   Future<void> addInvestmentExpense(int assetId, String type, double amount, DateTime date, {String note = ''}) async {
-    if (!['admin', 'custody', 'other'].contains(type) || !amount.isFinite || amount <= 0) throw ArgumentError('Jenis atau nominal biaya tidak valid.');
+    if (!['admin', 'custody', 'tax', 'other'].contains(type) || !amount.isFinite || amount <= 0) throw ArgumentError('Jenis atau nominal biaya tidak valid.');
     final d = await db;
     final asset = await d.query('assets', columns: ['id'], where: 'id = ?', whereArgs: [assetId], limit: 1);
     if (asset.isEmpty) throw ArgumentError('Aset tidak ditemukan.');
@@ -243,7 +243,7 @@ class LocalDb {
     }
     for (final row in investmentExpenses) {
       if (row['id'] is! num || row['asset_id'] is! num ||
-          row['type'] is! String || !['admin', 'custody', 'other'].contains(row['type']) ||
+          row['type'] is! String || !['admin', 'custody', 'tax', 'other'].contains(row['type']) ||
           row['amount'] is! num || (row['amount'] as num) <= 0 ||
           row['expense_date'] is! String || row['note'] is! String ||
           row['created_at'] is! String) {
@@ -359,6 +359,7 @@ class LocalDb {
     final incomeByAsset = <int, Map<String, double>>{};
     var adminExpenses = 0.0;
     var custodyExpenses = 0.0;
+    var taxExpenses = 0.0;
     var otherExpenses = 0.0;
     final expensesByAsset = <int, Map<String, double>>{};
     for (final row in expenseRows) {
@@ -367,8 +368,9 @@ class LocalDb {
       final amount = (row['amount'] as num).toDouble();
       if (type == 'admin') adminExpenses += amount;
       else if (type == 'custody') custodyExpenses += amount;
+      else if (type == 'tax') taxExpenses += amount;
       else otherExpenses += amount;
-      final totals = expensesByAsset.putIfAbsent(assetId, () => {'admin': 0, 'custody': 0, 'other': 0, 'total': 0});
+      final totals = expensesByAsset.putIfAbsent(assetId, () => {'admin': 0, 'custody': 0, 'tax': 0, 'other': 0, 'total': 0});
       totals[type] = (totals[type] ?? 0) + amount;
       totals['total'] = (totals['total'] ?? 0) + amount;
     }
@@ -424,6 +426,7 @@ class LocalDb {
         'net_income': incomeByAsset[id]?['net'] ?? 0,
         'admin_expenses': expensesByAsset[id]?['admin'] ?? 0,
         'custody_expenses': expensesByAsset[id]?['custody'] ?? 0,
+        'tax_expenses': expensesByAsset[id]?['tax'] ?? 0,
         'other_expenses': expensesByAsset[id]?['other'] ?? 0,
         'investment_expenses': expensesByAsset[id]?['total'] ?? 0,
         'units': position.units,
@@ -443,7 +446,7 @@ class LocalDb {
       'portfolio_cost': portfolioCost,
       'unrealized': unrealized,
       'realized': realized,
-      'total_pnl': realized + unrealized + dividendGross + couponGross - incomeTax - adminExpenses - custodyExpenses - otherExpenses,
+      'total_pnl': realized + unrealized + dividendGross + couponGross - incomeTax - adminExpenses - custodyExpenses - taxExpenses - otherExpenses,
       'dividend_gross': dividendGross,
       'coupon_gross': couponGross,
       'income_tax': incomeTax,
@@ -452,8 +455,9 @@ class LocalDb {
       'all_income': incomeRows,
       'admin_expenses': adminExpenses,
       'custody_expenses': custodyExpenses,
+      'tax_expenses': taxExpenses,
       'other_expenses': otherExpenses,
-      'total_expenses': adminExpenses + custodyExpenses + otherExpenses,
+      'total_expenses': adminExpenses + custodyExpenses + taxExpenses + otherExpenses,
       'expense_count': expenseRows.length,
       'all_expenses': expenseRows,
       'buy_fees': buyFees,
@@ -720,6 +724,7 @@ class _PortfolioReportPageState extends State<PortfolioReportPage> {
       ['Pendapatan investasi bersih', report['net_income']],
       ['Biaya administrasi', report['admin_expenses']],
       ['Biaya kustodian', report['custody_expenses']],
+      ['Pajak investasi lainnya', report['tax_expenses']],
       ['Biaya investasi lainnya', report['other_expenses']],
       ['Total biaya investasi terpisah', report['total_expenses']],
       ['Total hasil investasi setelah biaya', report['total_pnl']],
@@ -733,7 +738,7 @@ class _PortfolioReportPageState extends State<PortfolioReportPage> {
       [],
       ['RIWAYAT BIAYA INVESTASI'],
       ['Tanggal', 'Aset', 'Jenis biaya', 'Jumlah', 'Catatan'],
-      ...((report['all_expenses'] as List<Map<String, Object?>>).map((e) => [e['expense_date'], e['asset_name'], e['type'] == 'admin' ? 'Administrasi' : e['type'] == 'custody' ? 'Kustodian' : 'Lainnya', e['amount'], e['note']])),
+      ...((report['all_expenses'] as List<Map<String, Object?>>).map((e) => [e['expense_date'], e['asset_name'], e['type'] == 'admin' ? 'Administrasi' : e['type'] == 'custody' ? 'Kustodian' : e['type'] == 'tax' ? 'Pajak lainnya' : 'Lainnya', e['amount'], e['note']])),
       [],
       ['RIWAYAT TRANSAKSI'],
       ['Tanggal', 'Aset', 'Jenis', 'Unit', 'Harga per unit', 'Biaya', 'Nilai transaksi', 'Catatan'],
@@ -842,7 +847,7 @@ class _PortfolioReportPageState extends State<PortfolioReportPage> {
         else
           ...assetRows.map((a) => Card(child: ListTile(
             title: Text(a['name'] as String, style: const TextStyle(fontWeight: FontWeight.w700)),
-            subtitle: Text('${a['category']} • ${(a['units'] as num).toStringAsFixed(6)} unit\nTerealisasi: ${rupiah(a['realized'] as num)} • Belum terealisasi: ${rupiah(a['unrealized'] as num)}\nPendapatan bersih: ${rupiah(a['net_income'] as num)}'),
+            subtitle: Text('${a['category']} • ${(a['units'] as num).toStringAsFixed(6)} unit\nTerealisasi: ${rupiah(a['realized'] as num)} • Belum terealisasi: ${rupiah(a['unrealized'] as num)}\nPendapatan bersih: ${rupiah(a['net_income'] as num)} • Biaya terpisah: ${rupiah(a['investment_expenses'] as num)}'),
             isThreeLine: true,
             trailing: Text(rupiah(a['total_pnl'] as num), style: TextStyle(fontWeight: FontWeight.w700, color: (a['total_pnl'] as num) >= 0 ? Colors.green : Colors.red)),
           ))),
@@ -1056,12 +1061,12 @@ Future<void> investmentExpenseDialog(BuildContext context, int assetId, {Map<Str
   final ok = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) => AlertDialog(
     title: Text(editing ? 'Edit biaya investasi' : 'Catat biaya investasi'),
     content: Form(key: form, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
-      DropdownButtonFormField<String>(value: type, decoration: const InputDecoration(labelText: 'Jenis biaya'), items: const [DropdownMenuItem(value: 'admin', child: Text('Administrasi')), DropdownMenuItem(value: 'custody', child: Text('Kustodian')), DropdownMenuItem(value: 'other', child: Text('Lainnya'))], onChanged: (v) => setLocal(() => type = v ?? type)),
+      DropdownButtonFormField<String>(value: type, decoration: const InputDecoration(labelText: 'Jenis biaya'), items: const [DropdownMenuItem(value: 'admin', child: Text('Administrasi')), DropdownMenuItem(value: 'custody', child: Text('Kustodian')), DropdownMenuItem(value: 'tax', child: Text('Pajak investasi lainnya')), DropdownMenuItem(value: 'other', child: Text('Lainnya'))], onChanged: (v) => setLocal(() => type = v ?? type)),
       OutlinedButton.icon(onPressed: () async { final selected = await showDatePicker(context: ctx, initialDate: expenseDate.isAfter(DateTime.now()) ? DateTime.now() : expenseDate, firstDate: DateTime(1900), lastDate: DateTime.now()); if (selected != null) setLocal(() => expenseDate = selected); }, icon: const Icon(Icons.calendar_today_outlined), label: Text('Tanggal biaya: ${DateFormat('dd MMM yyyy').format(expenseDate)}')),
       TextFormField(controller: amount, keyboardType: TextInputType.number, inputFormatters: [RupiahInputFormatter()], decoration: const InputDecoration(labelText: 'Jumlah biaya (Rp)'), validator: (v) => parseNominal(v ?? '') <= 0 ? 'Jumlah biaya wajib lebih dari nol' : null),
       TextField(controller: note, decoration: const InputDecoration(labelText: 'Keterangan (opsional)')),
       const SizedBox(height: 6),
-      const Text('Biaya ini dicatat terpisah dan tidak mengubah HPP transaksi beli/jual.', style: TextStyle(fontSize: 12)),
+      const Text('Biaya ini dicatat terpisah dan tidak mengubah HPP. Jangan masukkan pajak dividen/kupon di sini karena sudah dicatat pada formulir pendapatan.', style: TextStyle(fontSize: 12)),
     ]))),
     actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')), FilledButton(onPressed: () { if (form.currentState!.validate()) Navigator.pop(ctx, true); }, child: const Text('Simpan'))],
   )));
