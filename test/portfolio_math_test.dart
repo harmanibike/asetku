@@ -2,6 +2,47 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:asetku/portfolio_math.dart';
 
 void main() {
+
+  group('Rekonsiliasi kas investasi', () {
+    test('menghitung saldo dari setoran, transaksi, pendapatan dan biaya', () {
+      final balance = calculateInvestmentCashBalance(
+        openingAndDeposits: 10000000,
+        withdrawals: 1000000,
+        purchases: 4000000,
+        sales: 1500000,
+        netIncome: 200000,
+        expenses: 50000,
+      );
+      expect(balance, 6650000);
+    });
+
+    test('tidak memasukkan perubahan nilai pasar sebagai arus kas', () {
+      final balance = calculateInvestmentCashBalance(
+        openingAndDeposits: 5000000,
+        withdrawals: 0,
+        purchases: 3000000,
+        sales: 0,
+        netIncome: 0,
+        expenses: 0,
+      );
+      expect(balance, 2000000);
+    });
+
+    test('menolak komponen arus kas negatif atau tidak terbatas', () {
+      expect(
+        () => calculateInvestmentCashBalance(
+          openingAndDeposits: 100,
+          withdrawals: -1,
+          purchases: 0,
+          sales: 0,
+          netIncome: 0,
+          expenses: 0,
+        ),
+        throwsArgumentError,
+      );
+    });
+  });
+
   group('Perhitungan transaksi portofolio', () {
     test('menghitung harga rata-rata tertimbang dari beberapa pembelian', () {
       final position = calculatePosition([
