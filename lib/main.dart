@@ -34,13 +34,14 @@ class LocalDb {
   Future<Database> get db async {
     if (_db != null) return _db!;
     final dir = await getDatabasesPath();
-    _db = await openDatabase(p.join(dir, 'asetku.db'), version: 3, onCreate: (db, version) async {
+    _db = await openDatabase(p.join(dir, 'asetku.db'), version: 4, onCreate: (db, version) async {
       await db.execute('CREATE TABLE assets (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, category TEXT NOT NULL, cost REAL NOT NULL, value REAL NOT NULL, created_at TEXT NOT NULL)');
       await db.execute('CREATE TABLE debts (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, amount REAL NOT NULL, created_at TEXT NOT NULL)');
       await db.execute('CREATE TABLE snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, assets REAL NOT NULL, debts REAL NOT NULL, net_worth REAL NOT NULL, recorded_at TEXT NOT NULL)');
       await db.execute('CREATE TABLE asset_transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL, type TEXT NOT NULL, units REAL NOT NULL, unit_price REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, transaction_date TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL)');
       await db.execute('CREATE TABLE market_prices (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL UNIQUE, unit_price REAL NOT NULL, source TEXT NOT NULL, updated_at TEXT NOT NULL)');
-    }, onUpgrade: (db, oldVersion, newVersion) async { if (oldVersion < 2) await db.execute('CREATE TABLE asset_transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL, type TEXT NOT NULL, units REAL NOT NULL, unit_price REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, transaction_date TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL)'); if (oldVersion < 3) await db.execute('CREATE TABLE market_prices (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL UNIQUE, unit_price REAL NOT NULL, source TEXT NOT NULL, updated_at TEXT NOT NULL)'); });
+      await db.execute('CREATE TABLE investment_income (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL, type TEXT NOT NULL, gross_amount REAL NOT NULL, tax REAL NOT NULL DEFAULT 0, received_date TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL)');
+    }, onUpgrade: (db, oldVersion, newVersion) async { if (oldVersion < 2) await db.execute('CREATE TABLE asset_transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL, type TEXT NOT NULL, units REAL NOT NULL, unit_price REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, transaction_date TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL)'); if (oldVersion < 3) await db.execute('CREATE TABLE market_prices (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL UNIQUE, unit_price REAL NOT NULL, source TEXT NOT NULL, updated_at TEXT NOT NULL)'); if (oldVersion < 4) await db.execute('CREATE TABLE investment_income (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL, type TEXT NOT NULL, gross_amount REAL NOT NULL, tax REAL NOT NULL DEFAULT 0, received_date TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL)'); });
     return _db!;
   }
   Future<List<Map<String, Object?>>> list(String table) async => (await db).query(table, orderBy: 'id DESC');
@@ -102,6 +103,23 @@ class LocalDb {
     });
   }
   Future<List<Map<String, Object?>>> transactionsForAsset(int assetId) async => (await db).query('asset_transactions', where: 'asset_id = ?', whereArgs: [assetId], orderBy: 'transaction_date DESC, id DESC');
+  Future<List<Map<String, Object?>>> incomeForAsset(int assetId) async => (await db).query('investment_income', where: 'asset_id = ?', whereArgs: [assetId], orderBy: 'received_date DESC, id DESC');
+  Future<void> addInvestmentIncome(int assetId, String type, double gross, double tax, DateTime date, {String note = ''}) async {
+    if (!['dividend', 'coupon'].contains(type) || !gross.isFinite || !tax.isFinite || gross <= 0 || tax < 0 || tax > gross) {
+      throw ArgumentError('Nominal pendapatan atau pajak tidak valid.');
+    }
+    final d = await db;
+    final asset = await d.query('assets', columns: ['id'], where: 'id = ?', whereArgs: [assetId], limit: 1);
+    if (asset.isEmpty) throw ArgumentError('Aset tidak ditemukan.');
+    await d.insert('investment_income', {'asset_id': assetId, 'type': type, 'gross_amount': gross, 'tax': tax, 'received_date': date.toIso8601String(), 'note': note, 'created_at': DateTime.now().toIso8601String()});
+  }
+  Future<void> updateInvestmentIncome(int id, int assetId, String type, double gross, double tax, DateTime date, {String note = ''}) async {
+    if (!['dividend', 'coupon'].contains(type) || !gross.isFinite || !tax.isFinite || gross <= 0 || tax < 0 || tax > gross) {
+      throw ArgumentError('Nominal pendapatan atau pajak tidak valid.');
+    }
+    await (await db).update('investment_income', {'type': type, 'gross_amount': gross, 'tax': tax, 'received_date': date.toIso8601String(), 'note': note}, where: 'id = ? AND asset_id = ?', whereArgs: [id, assetId]);
+  }
+  Future<void> deleteInvestmentIncome(int id, int assetId) async => (await db).delete('investment_income', where: 'id = ? AND asset_id = ?', whereArgs: [id, assetId]);
   Future<Map<String, Object?>?> marketPriceForAsset(int assetId) async { final rows = await (await db).query('market_prices', where: 'asset_id = ?', whereArgs: [assetId], limit: 1); return rows.isEmpty ? null : rows.first; }
   Future<void> saveMarketPrice(int assetId, double price, {String source = 'manual'}) async {
     if (!price.isFinite || price < 0) throw ArgumentError('Harga pasar tidak valid.');
@@ -121,7 +139,7 @@ class LocalDb {
   }
   Future<void> delete(String table, int id) async {
     final d = await db;
-    if (table == 'assets') { await d.delete('asset_transactions', where: 'asset_id = ?', whereArgs: [id]); await d.delete('market_prices', where: 'asset_id = ?', whereArgs: [id]); await d.delete('assets', where: 'id = ?', whereArgs: [id]); }
+    if (table == 'assets') { await d.delete('asset_transactions', where: 'asset_id = ?', whereArgs: [id]); await d.delete('investment_income', where: 'asset_id = ?', whereArgs: [id]); await d.delete('market_prices', where: 'asset_id = ?', whereArgs: [id]); await d.delete('assets', where: 'id = ?', whereArgs: [id]); }
     if (table == 'debts') await d.delete('debts', where: 'id = ?', whereArgs: [id]);
   }
   Future<Map<String, Object?>> exportBackup() async {
@@ -131,22 +149,24 @@ class LocalDb {
     final snapshots = await d.query('snapshots', orderBy: 'id ASC');
     final transactions = await d.query('asset_transactions', orderBy: 'id ASC');
     final marketPrices = await d.query('market_prices', orderBy: 'id ASC');
+    final investmentIncome = await d.query('investment_income', orderBy: 'id ASC');
     return {
       'app': 'Asetku',
-      'schema_version': 3,
+      'schema_version': 4,
       'exported_at': DateTime.now().toIso8601String(),
       'assets': assets,
       'debts': debts,
       'snapshots': snapshots,
       'asset_transactions': transactions,
       'market_prices': marketPrices,
+      'investment_income': investmentIncome,
     };
   }
 
   Future<void> restoreBackup(Map<String, dynamic> backup) async {
     if (backup['app'] != 'Asetku' || backup['schema_version'] is! int ||
         (backup['schema_version'] as int) < 1 ||
-        (backup['schema_version'] as int) > 3) {
+        (backup['schema_version'] as int) > 4) {
       throw const FormatException('File bukan backup Asetku yang didukung.');
     }
     List<Map<String, Object?>> rows(String key) {
@@ -162,6 +182,7 @@ class LocalDb {
     final snapshots = rows('snapshots');
     final transactions = rows('asset_transactions');
     final marketPrices = rows('market_prices');
+    final investmentIncome = rows('investment_income');
     for (final row in snapshots) {
       if (row['id'] is! num || row['assets'] is! num || row['debts'] is! num || row['net_worth'] is! num || row['recorded_at'] is! String) {
         throw const FormatException('Isi riwayat kekayaan tidak valid.');
@@ -192,7 +213,21 @@ class LocalDb {
         throw const FormatException('Isi riwayat transaksi tidak lengkap.');
       }
     }
+    for (final row in investmentIncome) {
+      if (row['id'] is! num || row['asset_id'] is! num ||
+          row['type'] is! String || !['dividend', 'coupon'].contains(row['type']) ||
+          row['gross_amount'] is! num || (row['gross_amount'] as num) <= 0 ||
+          row['tax'] is! num || (row['tax'] as num) < 0 ||
+          (row['tax'] as num) > (row['gross_amount'] as num) ||
+          row['received_date'] is! String || row['note'] is! String ||
+          row['created_at'] is! String) {
+        throw const FormatException('Data pendapatan investasi tidak valid.');
+      }
+    }
     final assetIds = assets.map((row) => row['id']).toSet();
+    for (final row in investmentIncome) {
+      if (!assetIds.contains(row['asset_id'])) throw const FormatException('Pendapatan investasi merujuk aset yang tidak tersedia.');
+    }
     for (final row in transactions) {
       if (!assetIds.contains(row['asset_id'])) {
         throw const FormatException('Riwayat transaksi merujuk aset yang tidak tersedia.');
@@ -241,6 +276,7 @@ class LocalDb {
     final d = await db;
     await d.transaction((txn) async {
       await txn.delete('asset_transactions');
+      await txn.delete('investment_income');
       await txn.delete('market_prices');
       await txn.delete('snapshots');
       await txn.delete('debts');
@@ -260,6 +296,9 @@ class LocalDb {
       for (final row in marketPrices) {
         await txn.insert('market_prices', row, conflictAlgorithm: ConflictAlgorithm.replace);
       }
+      for (final row in investmentIncome) {
+        await txn.insert('investment_income', row, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
     });
   }
 
@@ -267,6 +306,7 @@ class LocalDb {
     final d = await db;
     final assets = await d.query('assets', orderBy: 'value DESC');
     final transactions = await d.rawQuery('SELECT t.*, a.name AS asset_name FROM asset_transactions t INNER JOIN assets a ON a.id = t.asset_id ORDER BY t.transaction_date DESC, t.id DESC');
+    final incomeRows = await d.rawQuery('SELECT i.*, a.name AS asset_name FROM investment_income i INNER JOIN assets a ON a.id = i.asset_id ORDER BY i.received_date DESC, i.id DESC');
     final grouped = <int, List<Map<String, Object?>>>{};
     for (final row in transactions) {
       final id = row['asset_id'] as int;
@@ -279,6 +319,21 @@ class LocalDb {
     var sellCount = 0;
     var portfolioValue = 0.0;
     var portfolioCost = 0.0;
+    var dividendGross = 0.0;
+    var couponGross = 0.0;
+    var incomeTax = 0.0;
+    final incomeByAsset = <int, Map<String, double>>{};
+    for (final row in incomeRows) {
+      final assetId = row['asset_id'] as int;
+      final totals = incomeByAsset.putIfAbsent(assetId, () => {'dividend': 0, 'coupon': 0, 'tax': 0, 'net': 0});
+      final gross = (row['gross_amount'] as num).toDouble();
+      final tax = (row['tax'] as num).toDouble();
+      if (row['type'] == 'dividend') dividendGross += gross; else couponGross += gross;
+      incomeTax += tax;
+      totals[row['type'] as String] = (totals[row['type'] as String] ?? 0) + gross;
+      totals['tax'] = (totals['tax'] ?? 0) + tax;
+      totals['net'] = (totals['net'] ?? 0) + gross - tax;
+    }
     final assetResults = <Map<String, Object?>>[];
     for (final asset in assets) {
       final id = asset['id'] as int;
@@ -311,7 +366,11 @@ class LocalDb {
         'category': asset['category'],
         'realized': assetRealized,
         'unrealized': unrealized,
-        'total_pnl': assetRealized + unrealized,
+        'total_pnl': assetRealized + unrealized + (incomeByAsset[id]?['net'] ?? 0),
+        'dividend_income': incomeByAsset[id]?['dividend'] ?? 0,
+        'coupon_income': incomeByAsset[id]?['coupon'] ?? 0,
+        'income_tax': incomeByAsset[id]?['tax'] ?? 0,
+        'net_income': incomeByAsset[id]?['net'] ?? 0,
         'units': position.units,
         'cost': position.costBasis,
         'value': value,
@@ -329,7 +388,13 @@ class LocalDb {
       'portfolio_cost': portfolioCost,
       'unrealized': unrealized,
       'realized': realized,
-      'total_pnl': realized + unrealized,
+      'total_pnl': realized + unrealized + dividendGross + couponGross - incomeTax,
+      'dividend_gross': dividendGross,
+      'coupon_gross': couponGross,
+      'income_tax': incomeTax,
+      'net_income': dividendGross + couponGross - incomeTax,
+      'income_count': incomeRows.length,
+      'all_income': incomeRows,
       'buy_fees': buyFees,
       'sell_fees': sellFees,
       'fees': buyFees + sellFees,
@@ -588,9 +653,18 @@ class _PortfolioReportPageState extends State<PortfolioReportPage> {
       ['Estimasi nilai portofolio investasi', report['portfolio_value']],
       ['Modal tersisa portofolio investasi', report['portfolio_cost']],
       ['Laba/rugi belum terealisasi', report['unrealized']],
-      ['Total laba/rugi investasi', report['total_pnl']],
+      ['Dividen bruto', report['dividend_gross']],
+      ['Kupon bruto', report['coupon_gross']],
+      ['Pajak pendapatan investasi', report['income_tax']],
+      ['Pendapatan investasi bersih', report['net_income']],
+      ['Total hasil investasi (termasuk pendapatan)', report['total_pnl']],
       ['Biaya beli', report['buy_fees']],
       ['Biaya jual', report['sell_fees']],
+      [],
+      [],
+      ['RIWAYAT PENDAPATAN INVESTASI'],
+      ['Tanggal', 'Aset', 'Jenis', 'Bruto', 'Pajak', 'Bersih', 'Catatan'],
+      ...((report['all_income'] as List<Map<String, Object?>>).map((i) => [i['received_date'], i['asset_name'], i['type'] == 'dividend' ? 'Dividen' : 'Kupon', i['gross_amount'], i['tax'], (i['gross_amount'] as num) - (i['tax'] as num), i['note']])),
       [],
       ['RIWAYAT TRANSAKSI'],
       ['Tanggal', 'Aset', 'Jenis', 'Unit', 'Harga per unit', 'Biaya', 'Nilai transaksi', 'Catatan'],
@@ -628,10 +702,12 @@ class _PortfolioReportPageState extends State<PortfolioReportPage> {
       final r = snapshot.data!;
       final assetRows = r['assets'] as List<Map<String, Object?>>;
       final allTransactions = r['all_transactions'] as List<Map<String, Object?>>;
+      final allIncome = r['all_income'] as List<Map<String, Object?>>;
       final recent = filteredTransactions(allTransactions);
       final realized = (r['realized'] as num).toDouble();
       final unrealized = (r['unrealized'] as num).toDouble();
       final fees = (r['fees'] as num).toDouble();
+      final netIncome = (r['net_income'] as num).toDouble();
       return ListView(padding: const EdgeInsets.all(16), children: [
         const Text('Laporan portofolio', style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800)),
         const SizedBox(height: 4),
@@ -673,7 +749,9 @@ class _PortfolioReportPageState extends State<PortfolioReportPage> {
           Expanded(child: Metric(title: 'Laba/rugi belum terealisasi', value: rupiah(unrealized), icon: Icons.trending_up)),
         ]),
         const SizedBox(height: 8),
-        Metric(title: 'Total laba/rugi investasi', value: rupiah(r['total_pnl'] as num), icon: Icons.account_balance_wallet_outlined),
+        Metric(title: 'Pendapatan dividen & kupon bersih', value: rupiah(netIncome), icon: Icons.payments_outlined),
+        const SizedBox(height: 8),
+        Metric(title: 'Total hasil investasi termasuk pendapatan', value: rupiah(r['total_pnl'] as num), icon: Icons.account_balance_wallet_outlined),
         const SizedBox(height: 8),
         Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(children: [
           positionLine('Biaya beli', rupiah(r['buy_fees'] as num)),
@@ -691,10 +769,15 @@ class _PortfolioReportPageState extends State<PortfolioReportPage> {
         else
           ...assetRows.map((a) => Card(child: ListTile(
             title: Text(a['name'] as String, style: const TextStyle(fontWeight: FontWeight.w700)),
-            subtitle: Text('${a['category']} • ${(a['units'] as num).toStringAsFixed(6)} unit\nTerealisasi: ${rupiah(a['realized'] as num)} • Belum terealisasi: ${rupiah(a['unrealized'] as num)}'),
+            subtitle: Text('${a['category']} • ${(a['units'] as num).toStringAsFixed(6)} unit\nTerealisasi: ${rupiah(a['realized'] as num)} • Belum terealisasi: ${rupiah(a['unrealized'] as num)}\nPendapatan bersih: ${rupiah(a['net_income'] as num)}'),
             isThreeLine: true,
             trailing: Text(rupiah(a['total_pnl'] as num), style: TextStyle(fontWeight: FontWeight.w700, color: (a['total_pnl'] as num) >= 0 ? Colors.green : Colors.red)),
           ))),
+        const SizedBox(height: 16),
+        const Text('Pendapatan dividen & kupon', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+        const SizedBox(height: 8),
+        if (allIncome.isEmpty) const Card(child: Padding(padding: EdgeInsets.all(14), child: Text('Belum ada pendapatan investasi yang dicatat.')))
+        else ...allIncome.take(100).map((i) { final date = DateTime.tryParse(i['received_date'] as String); final net = (i['gross_amount'] as num) - (i['tax'] as num); return Card(child: ListTile(dense: true, leading: Icon(i['type'] == 'dividend' ? Icons.payments_outlined : Icons.account_balance_outlined), title: Text('${i['type'] == 'dividend' ? 'Dividen' : 'Kupon'} • ${i['asset_name']}'), subtitle: Text('${date == null ? '-' : DateFormat('dd MMM yyyy').format(date)} • Bruto ${rupiah(i['gross_amount'] as num)} • Pajak ${rupiah(i['tax'] as num)}'), trailing: Text(rupiah(net), style: const TextStyle(fontWeight: FontWeight.w700))); }),
         const SizedBox(height: 16),
         Text('Transaksi (${recent.length})', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
         const SizedBox(height: 8),
@@ -795,9 +878,9 @@ class _AssetDetailPageState extends State<AssetDetailPage> {
     final id = widget.asset['id'] as int;
     return Scaffold(appBar: AppBar(title: Text(widget.asset['name'] as String)),
       floatingActionButton: FloatingActionButton.extended(onPressed: () async { await transactionDialog(context, id); if (mounted) setState(() => revision++); widget.changed(); }, icon: const Icon(Icons.add), label: const Text('Transaksi')),
-      body: FutureBuilder<List<Object?>>(key: ValueKey(revision), future: Future.wait<Object?>([LocalDb.instance.positionForAsset(id), LocalDb.instance.transactionsForAsset(id), LocalDb.instance.marketPriceForAsset(id)]), builder: (context, s) {
+      body: FutureBuilder<List<Object?>>(key: ValueKey(revision), future: Future.wait<Object?>([LocalDb.instance.positionForAsset(id), LocalDb.instance.transactionsForAsset(id), LocalDb.instance.marketPriceForAsset(id), LocalDb.instance.incomeForAsset(id)]), builder: (context, s) {
         if (!s.hasData) return const Center(child: CircularProgressIndicator());
-        final p = s.data![0] as PortfolioPosition; final rows = s.data![1] as List<Map<String, Object?>>; final market = s.data![2] as Map<String, Object?>?;
+        final p = s.data![0] as PortfolioPosition; final rows = s.data![1] as List<Map<String, Object?>>; final market = s.data![2] as Map<String, Object?>?; final income = s.data![3] as List<Map<String, Object?>>;
         return ListView(padding: const EdgeInsets.all(16), children: [
           Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Text('Posisi investasi', style: TextStyle(fontWeight: FontWeight.w800)),
@@ -808,6 +891,11 @@ class _AssetDetailPageState extends State<AssetDetailPage> {
           ]))),
           const SizedBox(height: 8),
           OutlinedButton.icon(onPressed: () async { await marketPriceDialog(context, id); if (mounted) setState(() => revision++); widget.changed(); }, icon: const Icon(Icons.price_change_outlined), label: const Text('Perbarui harga pasar manual')),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(onPressed: () async { await investmentIncomeDialog(context, id); if (mounted) setState(() => revision++); widget.changed(); }, icon: const Icon(Icons.add_card_outlined), label: const Text('Catat dividen / kupon')),
+          const SizedBox(height: 12), const Text('Riwayat pendapatan', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+          if (income.isEmpty) const Text('Belum ada dividen atau kupon.'),
+          ...income.map((i) { final net = (i['gross_amount'] as num) - (i['tax'] as num); return Card(child: ListTile(title: Text(i['type'] == 'dividend' ? 'Dividen' : 'Kupon obligasi / SBN'), subtitle: Text('${DateFormat('dd MMM yyyy').format(DateTime.parse(i['received_date'] as String))} • Bruto ${rupiah(i['gross_amount'] as num)} • Pajak ${rupiah(i['tax'] as num)}'), trailing: Text(rupiah(net), style: const TextStyle(fontWeight: FontWeight.w700)))); }),
           const SizedBox(height: 12), const Text('Riwayat transaksi', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
           if (rows.isEmpty) const Text('Belum ada transaksi beli atau jual.'),
           ...rows.map((r) { final buy = r['type'] == 'buy'; return Card(child: ListTile(
@@ -871,6 +959,34 @@ Future<void> marketPriceDialog(BuildContext context, int assetId) async {
   ));
   if (ok == true) await LocalDb.instance.saveMarketPrice(assetId, parseNominal(controller.text).toDouble());
   controller.dispose();
+}
+
+
+Future<void> investmentIncomeDialog(BuildContext context, int assetId) async {
+  final gross = TextEditingController();
+  final tax = TextEditingController(text: '0');
+  final note = TextEditingController();
+  DateTime receivedDate = DateTime.now();
+  String type = 'dividend';
+  final form = GlobalKey<FormState>();
+  final ok = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) => AlertDialog(
+    title: const Text('Catat pendapatan investasi'),
+    content: Form(key: form, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      SegmentedButton<String>(segments: const [ButtonSegment(value: 'dividend', label: Text('Dividen')), ButtonSegment(value: 'coupon', label: Text('Kupon'))], selected: {type}, onSelectionChanged: (v) => setLocal(() => type = v.first)),
+      OutlinedButton.icon(onPressed: () async { final selected = await showDatePicker(context: ctx, initialDate: receivedDate.isAfter(DateTime.now()) ? DateTime.now() : receivedDate, firstDate: DateTime(1900), lastDate: DateTime.now()); if (selected != null) setLocal(() => receivedDate = selected); }, icon: const Icon(Icons.calendar_today_outlined), label: Text('Tanggal diterima: ${DateFormat('dd MMM yyyy').format(receivedDate)}')),
+      TextFormField(controller: gross, keyboardType: TextInputType.number, inputFormatters: [RupiahInputFormatter()], decoration: const InputDecoration(labelText: 'Jumlah bruto (Rp)'), validator: (v) => parseNominal(v ?? '') <= 0 ? 'Jumlah bruto wajib lebih dari nol' : null),
+      TextFormField(controller: tax, keyboardType: TextInputType.number, inputFormatters: [RupiahInputFormatter()], decoration: const InputDecoration(labelText: 'Pajak dipotong (Rp)'), validator: (v) => parseNominal(v ?? '') > parseNominal(gross.text) ? 'Pajak tidak boleh melebihi bruto' : null),
+      TextField(controller: note, decoration: const InputDecoration(labelText: 'Catatan (opsional)')),
+      const SizedBox(height: 6),
+      const Text('Pendapatan bersih dihitung otomatis: bruto dikurangi pajak.', style: TextStyle(fontSize: 12)),
+    ]))),
+    actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')), FilledButton(onPressed: () { if (form.currentState!.validate()) Navigator.pop(ctx, true); }, child: const Text('Simpan'))],
+  )));
+  if (ok == true) {
+    try { await LocalDb.instance.addInvestmentIncome(assetId, type, parseNominal(gross.text).toDouble(), parseNominal(tax.text).toDouble(), receivedDate, note: note.text.trim()); }
+    catch (e) { if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('ArgumentError: ', '')))); }
+  }
+  gross.dispose(); tax.dispose(); note.dispose();
 }
 
 Future<void> transactionDialog(BuildContext context, int assetId, {Map<String, Object?>? existing}) async {
