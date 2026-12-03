@@ -35,9 +35,16 @@ class PortfolioPosition {
 PortfolioPosition calculatePosition(
   Iterable<PortfolioTransaction> transactions,
 ) {
-  final ordered = transactions.toList()
-    ..sort((a, b) => (a.date ?? DateTime.fromMillisecondsSinceEpoch(0))
-        .compareTo(b.date ?? DateTime.fromMillisecondsSinceEpoch(0)));
+  // Keep the original input order as a deterministic tie-breaker. Dart's
+  // List.sort is not stable, so comparing dates alone can reorder trades
+  // recorded at the exact same timestamp.
+  final ordered = transactions.toList().asMap().entries.toList()
+    ..sort((a, b) {
+      final aDate = a.value.date ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final bDate = b.value.date ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final byDate = aDate.compareTo(bDate);
+      return byDate != 0 ? byDate : a.key.compareTo(b.key);
+    });
 
   var units = 0.0;
   var costBasis = 0.0;
@@ -45,7 +52,8 @@ PortfolioPosition calculatePosition(
   var buyFees = 0.0;
   var sellFees = 0.0;
 
-  for (final tx in ordered) {
+  for (final entry in ordered) {
+    final tx = entry.value;
     if (!tx.units.isFinite ||
         !tx.unitPrice.isFinite ||
         !tx.fee.isFinite ||
