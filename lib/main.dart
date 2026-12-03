@@ -50,11 +50,15 @@ class LocalDb {
   Future<List<Map<String, Object?>>> cashMovements() async => (await db).query('cash_movements', orderBy: 'movement_date DESC, id DESC');
   Future<void> addCashMovement(String type, double amount, DateTime date, {String note = ''}) async {
     if (!['opening', 'deposit', 'withdrawal'].contains(type) || !amount.isFinite || amount <= 0) throw ArgumentError('Jenis atau nominal arus kas tidak valid.');
-    await (await db).insert('cash_movements', {'type': type, 'amount': amount, 'movement_date': date.toIso8601String(), 'note': note, 'created_at': DateTime.now().toIso8601String()});
+    final d = await db;
+    if (type == 'opening' && (await d.query('cash_movements', columns: ['id'], where: 'type = ?', whereArgs: ['opening'], limit: 1)).isNotEmpty) throw ArgumentError('Saldo awal sudah dicatat. Edit catatan saldo awal yang ada.');
+    await d.insert('cash_movements', {'type': type, 'amount': amount, 'movement_date': date.toIso8601String(), 'note': note, 'created_at': DateTime.now().toIso8601String()});
   }
   Future<void> updateCashMovement(int id, String type, double amount, DateTime date, {String note = ''}) async {
     if (!['opening', 'deposit', 'withdrawal'].contains(type) || !amount.isFinite || amount <= 0) throw ArgumentError('Jenis atau nominal arus kas tidak valid.');
-    await (await db).update('cash_movements', {'type': type, 'amount': amount, 'movement_date': date.toIso8601String(), 'note': note}, where: 'id = ?', whereArgs: [id]);
+    final d = await db;
+    if (type == 'opening' && (await d.query('cash_movements', columns: ['id'], where: 'type = ? AND id != ?', whereArgs: ['opening', id], limit: 1)).isNotEmpty) throw ArgumentError('Saldo awal sudah dicatat pada baris lain.');
+    await d.update('cash_movements', {'type': type, 'amount': amount, 'movement_date': date.toIso8601String(), 'note': note}, where: 'id = ?', whereArgs: [id]);
   }
   Future<void> deleteCashMovement(int id) async => (await db).delete('cash_movements', where: 'id = ?', whereArgs: [id]);
   Future<Map<String, Object?>> cashReconciliation() async {
@@ -582,6 +586,7 @@ class _MainScreenState extends State<MainScreen> {
       Records(key: ValueKey('assets$refresh'), table: 'assets', changed: changed),
       Records(key: ValueKey('debts$refresh'), table: 'debts', changed: changed),
       const PortfolioReportPage(),
+      const CashFlowPage(),
       const SettingsPage(),
     ];
     return Scaffold(
@@ -592,6 +597,7 @@ class _MainScreenState extends State<MainScreen> {
         NavigationDestination(icon: Icon(Icons.pie_chart_outline), label: 'Aset'),
         NavigationDestination(icon: Icon(Icons.credit_card_outlined), label: 'Utang'),
         NavigationDestination(icon: Icon(Icons.assessment_outlined), label: 'Laporan'),
+        NavigationDestination(icon: Icon(Icons.account_balance_outlined), label: 'Arus kas'),
         NavigationDestination(icon: Icon(Icons.settings_outlined), label: 'Pengaturan'),
       ]),
     );
@@ -1203,6 +1209,121 @@ Future<void> transactionDialog(BuildContext context, int assetId, {Map<String, O
     }
   }
   units.dispose(); price.dispose(); fee.dispose(); note.dispose();
+}
+
+
+class CashFlowPage extends StatefulWidget {
+  const CashFlowPage({super.key});
+  @override State<CashFlowPage> createState() => _CashFlowPageState();
+}
+class _CashFlowPageState extends State<CashFlowPage> {
+  int revision = 0;
+  Future<void> openForm({Map<String, Object?>? existing}) async {
+    await cashMovementDialog(context, existing: existing);
+    if (mounted) setState(() => revision++);
+  }
+  @override Widget build(BuildContext context) => FutureBuilder<Map<String, Object?>>(
+    key: ValueKey(revision),
+    future: LocalDb.instance.cashReconciliation(),
+    builder: (context, snapshot) {
+      if (snapshot.hasError) return Center(child: Text('Gagal memuat arus kas: ${snapshot.error}'));
+      if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+      final r = snapshot.data!;
+      final rows = r['movements'] as List<Map<String, Object?>>;
+      final balance = (r['balance'] as num).toDouble();
+      return Scaffold(
+        backgroundColor: Colors.transparent,
+        floatingActionButton: FloatingActionButton.extended(onPressed: () => openForm(), icon: const Icon(Icons.add), label: const Text('Catat kas masuk/keluar')),
+        body: ListView(padding: const EdgeInsets.fromLTRB(16, 16, 16, 96), children: [
+          const Text('Arus kas investasi', style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 4),
+          Text('Rekonsiliasi kas berdasarkan saldo awal, setoran, penarikan, transaksi beli/jual, pendapatan, dan biaya.', style: TextStyle(color: Colors.grey.shade700)),
+          const SizedBox(height: 12),
+          Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Estimasi saldo kas investasi', style: TextStyle(color: Colors.black54)),
+            const SizedBox(height: 5),
+            Text(rupiah(balance), style: TextStyle(fontSize: 25, fontWeight: FontWeight.w800, color: balance >= 0 ? const Color(0xFF1769AA) : Colors.red)),
+            const SizedBox(height: 6),
+            const Text('Saldo ini dihitung dari seluruh riwayat yang dicatat. Cocokkan dengan saldo rekening/broker sebenarnya.', style: TextStyle(fontSize: 12)),
+          ]))),
+          const SizedBox(height: 10),
+          Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(children: [
+            positionLine('Saldo awal + setoran', rupiah(r['external_in'] as num)),
+            positionLine('Penarikan', '-${rupiah(r['withdrawals'] as num)}'),
+            const Divider(),
+            positionLine('Pembelian + biaya', '-${rupiah(r['buy_out'] as num)}'),
+            positionLine('Hasil penjualan bersih', rupiah(r['sell_in'] as num)),
+            positionLine('Dividen & kupon bersih', rupiah(r['income_in'] as num)),
+            positionLine('Biaya investasi', '-${rupiah(r['expenses_out'] as num)}'),
+          ]))),
+          const SizedBox(height: 14),
+          const Text('Catatan saldo awal, setoran & penarikan', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 6),
+          const Text('Catat saldo kas yang sudah tersedia saat mulai memakai Asetku sebagai Saldo awal satu kali. Setoran dan penarikan berikutnya dicatat terpisah.'),
+          if (rows.isEmpty) const Card(child: Padding(padding: EdgeInsets.all(14), child: Text('Belum ada saldo awal, setoran, atau penarikan.'))),
+          ...rows.map((row) {
+            final type = row['type'] as String;
+            final date = DateTime.tryParse(row['movement_date'] as String);
+            final title = type == 'opening' ? 'Saldo awal' : type == 'deposit' ? 'Setoran dana' : 'Penarikan dana';
+            final positive = type != 'withdrawal';
+            return Card(child: ListTile(
+              leading: Icon(positive ? Icons.south_west : Icons.north_east, color: positive ? Colors.green : Colors.red),
+              title: Text(title),
+              subtitle: Text('${date == null ? '-' : DateFormat('dd MMM yyyy').format(date)} • ${row['note']}'),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                Text('${positive ? '+' : '-'}${rupiah(row['amount'] as num)}'),
+                PopupMenuButton<String>(onSelected: (v) async {
+                  if (v == 'edit') await openForm(existing: row);
+                  else {
+                    final yes = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+                      title: const Text('Hapus catatan kas?'),
+                      content: const Text('Saldo kas akan dihitung ulang setelah catatan dihapus.'),
+                      actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Hapus'))],
+                    ));
+                    if (yes == true) { await LocalDb.instance.deleteCashMovement(row['id'] as int); if (mounted) setState(() => revision++); }
+                  }
+                }, itemBuilder: (_) => const [PopupMenuItem(value: 'edit', child: Text('Edit')), PopupMenuItem(value: 'delete', child: Text('Hapus'))]),
+              ]),
+            ));
+          }),
+          const SizedBox(height: 12),
+          const Card(child: Padding(padding: EdgeInsets.all(12), child: Text('Catatan: aset yang hanya dicatat sebagai nilai manual dan tidak memiliki transaksi beli/jual tidak mengubah saldo kas investasi. Jangan mencatat pembelian atau penjualan dua kali sebagai setoran/penarikan.'))),
+        ]),
+      );
+    },
+  );
+}
+
+Future<void> cashMovementDialog(BuildContext context, {Map<String, Object?>? existing}) async {
+  final editing = existing != null;
+  final amount = TextEditingController(text: editing ? NumberFormat.decimalPattern('id_ID').format((existing['amount'] as num).round()) : '');
+  final note = TextEditingController(text: editing ? existing['note'] as String : '');
+  DateTime date = editing ? DateTime.parse(existing['movement_date'] as String) : DateTime.now();
+  String type = editing ? existing['type'] as String : 'deposit';
+  final form = GlobalKey<FormState>();
+  final ok = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) => AlertDialog(
+    title: Text(editing ? 'Edit catatan kas' : 'Catat saldo awal / setoran / penarikan'),
+    content: Form(key: form, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      DropdownButtonFormField<String>(value: type, decoration: const InputDecoration(labelText: 'Jenis arus kas'), items: const [
+        DropdownMenuItem(value: 'opening', child: Text('Saldo awal (satu kali)')),
+        DropdownMenuItem(value: 'deposit', child: Text('Setoran dana')),
+        DropdownMenuItem(value: 'withdrawal', child: Text('Penarikan dana')),
+      ], onChanged: (v) => setLocal(() => type = v ?? type)),
+      OutlinedButton.icon(onPressed: () async { final selected = await showDatePicker(context: ctx, initialDate: date.isAfter(DateTime.now()) ? DateTime.now() : date, firstDate: DateTime(1900), lastDate: DateTime.now()); if (selected != null) setLocal(() => date = selected); }, icon: const Icon(Icons.calendar_today_outlined), label: Text('Tanggal: ${DateFormat('dd MMM yyyy').format(date)}')),
+      TextFormField(controller: amount, keyboardType: TextInputType.number, inputFormatters: [RupiahInputFormatter()], decoration: const InputDecoration(labelText: 'Nominal (Rp)'), validator: (v) => parseNominal(v ?? '') <= 0 ? 'Nominal harus lebih dari nol' : null),
+      TextField(controller: note, decoration: const InputDecoration(labelText: 'Catatan (opsional)')),
+      const SizedBox(height: 6),
+      const Text('Pembelian, penjualan, pendapatan dan biaya dihitung otomatis dari catatan masing-masing.', style: TextStyle(fontSize: 12)),
+    ]))),
+    actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')), FilledButton(onPressed: () { if (form.currentState!.validate()) Navigator.pop(ctx, true); }, child: const Text('Simpan'))],
+  )));
+  if (ok == true) {
+    try {
+      if (editing) await LocalDb.instance.updateCashMovement(existing['id'] as int, type, parseNominal(amount.text).toDouble(), date, note: note.text.trim());
+      else await LocalDb.instance.addCashMovement(type, parseNominal(amount.text).toDouble(), date, note: note.text.trim());
+    } catch (e) { if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('ArgumentError: ', '')))); }
+  }
+  amount.dispose(); note.dispose();
 }
 
 class SettingsPage extends StatelessWidget {
